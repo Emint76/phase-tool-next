@@ -161,11 +161,15 @@ class NativeInputPublicationACKTests(unittest.TestCase):
                 self.assertEqual(calls,['execute','inspect'])
 
     def test_genuine_v10_reused_existing_still_requires_fresh_inspect(self):
-        ack=self.result(execution_disposition='reused_existing',mutation_attempted=False)
-        inspected=self.result('inspect',execution_disposition='reused_existing',mutation_attempted=False)
+        reuse={'execution_disposition':'reused_existing','mutation_attempted':False,
+            'intent_digest':None,'effect_plan_digest':None}
+        ack=self.result(**reuse)
+        inspected=self.result('inspect',**reuse)
         result,owner,stage,launch,parent=self.invoke(ack,inspected)
         self.assertFalse(result['command_ack']['mutation_attempted']);self.assertEqual(parent.call_count,2)
         self.assertTrue(result['independent_inspection']['target_verified'])
+        self.assert_refused({**ack,'intent_digest':'sha256:'+'2'*64},inspected)
+        self.assert_refused(ack,{**inspected,'receipt_digest':'sha256:'+'4'*64},expected_calls=2)
 
     def test_real_uncertainty_payload_remains_retained_without_inspect(self):
         ack=self.unknown();result,owner,stage,launch,parent=self.invoke(ack)

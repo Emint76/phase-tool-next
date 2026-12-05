@@ -31,6 +31,7 @@ class LinuxNativeChannelV4(LinuxNativeChannelV2):
         super().__init__(channel_id,_inspection_only=_inspection_only)
         self._binary_chunks=_binary_chunks
         self._terminal_value_bytes=None
+        self._file2_terminal_projection=None
         self._qualification_exchange_deadline_ns=None
 
     def _request(self,kind,run_id,intent_digest,payload):
@@ -109,6 +110,39 @@ class LinuxNativeChannelV4(LinuxNativeChannelV2):
         _require(self._owner==(os.getpid(),threading.get_ident()),'ntfs.channel_owner_changed')
         return self._terminal_value_bytes
 
+    def observe_file(self, *, run_id, root_binding, locator, expected_identity=None):
+        # Keep historical authority.py byte-exact. Only the live File2 channel
+        # can bind the follow-up read to this completed exchange.
+        pin = None
+        if type(self) is LinuxNativeChannelV4 and expected_identity is None:
+            self._usable()
+            projection = self._file2_terminal_projection
+            if projection is not None and not self._inspection_only:
+                context = parse_json_bytes(projection.context_bytes)
+                effect = parse_json_bytes(projection.effect_bytes)
+                if context['run_id'] == run_id and effect['target'] == {
+                        'root_binding': root_binding, 'relative_locator': locator}:
+                    reply = parse_json_bytes(self._terminal_value_bytes)
+                    completion = reply['completion']
+                    if (completion['effect_receipt']['status'] == 'indeterminate'
+                            and completion['physical_evidence']['after'] is None):
+                        from .file2_execution import (validate_file2_parent_completion,
+                                                      validate_file2_parent_finalization)
+                        grant = parse_json_bytes(projection.grant_bytes)
+                        checked = validate_file2_parent_completion(reply, context=context, grant_data=grant,
+                                                                   effect=effect)
+                        post = validate_file2_parent_finalization(reply, checked, grant_data=grant, effect=effect,
+                                                                  expected_channel_id=self.channel_id)
+                        pin = post['native']['native_identity']
+        observed = super().observe_file(run_id=run_id, root_binding=root_binding, locator=locator,
+                                        expected_identity=pin if pin is not None else expected_identity)
+        if pin is not None:
+            from .file2_execution import validate_file2_observation
+            observed = validate_file2_observation(observed, grant, locator)
+            _require(observed['native']['exists'] is True and observed['native']['native_identity'] == pin,
+                     'ntfs.observer_identity_mismatch')
+        return observed
+
     def execute_file2(self,*,run_id,intent_digest,projection,source):
         acquired=False;primary=None;request_raw=None;answer=None
         try:
@@ -172,6 +206,7 @@ class LinuxNativeChannelV4(LinuxNativeChannelV2):
             raise NativeChannelError('ntfs.channel_exchange_unknown',possible_dispatch=self._possible_dispatch,
                 details={'request_digest':None if request_raw is None else digest_bytes(request_raw),
                     'sequence':self._sequence,'primary':_primary(primary)}) from primary
+        self._file2_terminal_projection=projection
         return answer
 
 

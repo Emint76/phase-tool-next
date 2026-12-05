@@ -574,6 +574,7 @@ class _NativeWindowsParent:
         from .bootstrap import _is_bundle_recovery_launch
         received_core_frame = False
         pipe_boundary = None
+        root_refusal = None
         try:
             if _inspection_deadline_ns is not None:
                 _require(self._inspection_only and _active_input_deadline_ns() == _inspection_deadline_ns,
@@ -601,6 +602,14 @@ class _NativeWindowsParent:
                 pipe_boundary = None
                 received_core_frame = True
                 value=parse_json_bytes(raw,maximum_bytes=2*1024**2)
+                if root_refusal is not None:
+                    result = value.get('result') if type(value) is dict else None
+                    _require(type(result) is dict and value.get('protocol') == 'phase.native.command'
+                        and value.get('version') in {'1.0', '1.1'}
+                        and result.get('command') == 'inspect'
+                        and result.get('error') == root_refusal and result.get('success') is False
+                        and value.get('exit_code') == 10,
+                             'ntfs.inspection_delivery_unresolved')
                 if type(value) is dict and value.get('protocol')=='phase.native.command':
                     # Admission rejection may precede any control request. An
                     # attempted execution still requires its consumed slot.
@@ -705,7 +714,16 @@ class _NativeWindowsParent:
                 except BaseException as error:
                     # ONE closed negative response, then delivery only. Never
                     # parse another GO, retry a worker or return a positive ACK.
-                    self._failed=True
+                    exact_root_refusal = (
+                        self._inspection_only and self._file2 and self._channel_version == '1.3'
+                        and value.get('kind') == 'observe_file'
+                        and type(error) is PhaseError and error.code == 'ntfs.granted_root_identity_mismatch'
+                        and error.details == {} and self._worker_count == 0
+                    )
+                    if exact_root_refusal:
+                        root_refusal = error.code
+                    else:
+                        self._failed = True
                     from .uncertainty import _diagnostic
                     record=_diagnostic(error)
                     common={key:value[key] for key in _COMMON} if _COMMON<=set(value) else None

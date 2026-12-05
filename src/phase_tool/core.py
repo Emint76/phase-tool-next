@@ -69,6 +69,7 @@ class _OperationalFileLock:
         self._checked_identity = None
         self._checked_parent_identity = None
         self._checked_enter_attempted = False
+        self._checked_acquire_deadline = None
 
     def fileno(self) -> int:
         if self._checked_release:
@@ -122,6 +123,7 @@ class _OperationalFileLock:
         descriptor = self._checked_fd
         try:
             deadline = time.monotonic() + _OPERATIONAL_LOCK_TIMEOUT_SECONDS
+            self._checked_acquire_deadline = deadline
             if self._common_flock_test is not None:
                 self._common_flock_test.bind_lock(self.path,descriptor,self._checked_parent_identity,self._checked_identity,deadline)
             checked_entry = self._checked_acquire_entry
@@ -1574,8 +1576,9 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
 
     A future trusted native entrypoint must acquire this BEFORE EvidenceStore
     reservation and hold it through dispatch, retained-worker quiescence and
-    checked guard exit. Proof/receipt publication follows outside this lock;
-    another invocation in that window must refuse the unclosed original.
+    checked guard exit. Proof/receipt publication follows outside this lock.
+    During that window a caller may wait within the unchanged admission deadline
+    for an exact prior Original to close. Incomplete history never grants authority.
     Every overlapping root must share this physical evidence
     root and lock. Normal Core.run/Host routes do not select this helper.
     Executed originals require the exact native terminal attachment and full
@@ -1649,8 +1652,12 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
     _require(_linux_filesystem_type(root)=='ext4', 'ntfs.original_ext4_evidence_required')
     phase=root/'.phase';runs=phase/'runs'
 
-    def safe_info(path, *, directory):
+    def safe_info(path, *, directory, allow_missing=False):
         try:info=path.lstat()
+        except FileNotFoundError as exc:
+            if allow_missing:
+                return None
+            raise PhaseError('ntfs.original_evidence_unavailable') from exc
         except OSError as exc:
             raise PhaseError('ntfs.original_evidence_unavailable') from exc
         _require((stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
@@ -1677,24 +1684,43 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
         _require(canonical_bytes(value)==raw, 'ntfs.original_evidence_not_canonical')
         return value,raw
 
-    def inventory(run):
+    def inventory(run,*,collect_pending=False):
         # Flat Core-owned blobs/attachments only; do not follow any link or skip
         # a non-directory run. This is not a cached index or a history count cap.
-        names=set();attachments={}
+        names=set();attachments={};observed={};staging=set()
+
+        def terminal_stage(filename, leaf):
+            return collect_pending and re.fullmatch(
+                r'\.'+re.escape(leaf)+r'\.[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\.tmp',filename) is not None
         with os.scandir(run) as entries:
             for entry in entries:
                 path=run/entry.name;names.add(entry.name)
                 if entry.name in {'blobs','attachments'}:
-                    safe_info(path,directory=True)
+                    directory_identity = safe_info(path,directory=True)
+                    if entry.name=='attachments':
+                        observed[path]=directory_identity
                     with os.scandir(path) as children:
                         for child in children:
-                            item=path/child.name;safe_info(item,directory=False)
+                            item=path/child.name
+                            is_stage=terminal_stage(child.name,'native-terminal-proof.json')
+                            item_identity=safe_info(item,directory=False,allow_missing=is_stage)
                             if entry.name=='blobs':
                                 _require(re.fullmatch(r'[0-9a-f]{64}',child.name) is not None,
                                     'ntfs.original_evidence_name_unsafe')
-                            else:attachments[child.name]=item
+                            elif is_stage:
+                                staging.add(item)
+                            else:
+                                attachments[child.name]=item
+                                if child.name=='native-terminal-proof.json':
+                                    observed[item]=item_identity
                 else:
-                    safe_info(path,directory=False)
+                    is_stage=terminal_stage(entry.name,'receipt.json')
+                    item_identity=safe_info(path,directory=False,allow_missing=is_stage)
+                    if entry.name in {'intent.json','receipt.json'}:
+                        observed[path]=item_identity
+                    if is_stage:
+                        staging.add(path)
+                        continue
                     prepared_control=False
                     if entry.name=='preparation-binding.json':
                         from .prepared_binding import NATIVE_BOUND_CONTRACT, NATIVE_BOUND_CONTRACT_V2
@@ -1705,7 +1731,7 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
                                 for b in (NATIVE_BOUND_CONTRACT, NATIVE_BOUND_CONTRACT_V2, tuple(semantic_owner_contract('Bundle2')[key] for key in ('id','version','package_digest')))))
                     _require(entry.name in {'intent.json','receipt.json'} or prepared_control,
                         'ntfs.original_evidence_name_unsafe')
-        return names,attachments
+        return names,attachments,observed,staging
 
     def no_effect_receipt(receipt,run_id,attachments,*,planned,selected):
         # Resolve the exact known package before validate_receipt's legacy
@@ -1816,10 +1842,54 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
             run.name,checked['immutable_files'])
         check_anchors()
 
-    def check_history():
+    def await_native_terminal(run, intent_raw, deadline, check_lock, run_identity, observed):
+        # A previous writer can still publish after releasing this lock.
+        # Await only that Original's fixed terminal names; verify normally.
+        intent_path = run/'intent.json'
+        attachment_root = run/'attachments'
+        proof_path = attachment_root/'native-terminal-proof.json'
+        receipt_path = run/'receipt.json'
+        pinned = dict(observed)
+
+        def observe(path, *, directory=False):
+            current = safe_info(path,directory=directory,allow_missing=True)
+            if path in pinned:
+                _require(current==pinned[path],'ntfs.original_evidence_identity_mismatch')
+            elif current is not None:
+                pinned[path]=current
+            return current is not None
+
+        def same_original():
+            check_lock()
+            _require(safe_info(run,directory=True)==run_identity,
+                'ntfs.original_evidence_identity_mismatch')
+            observe(intent_path)
+            observe(attachment_root,directory=True)
+            proof = observe(proof_path)
+            receipt = observe(receipt_path)
+            return proof and receipt
+
+        while True:
+            _require(time.monotonic()<deadline,'ntfs.original_history_unresolved')
+            if same_original():
+                _,_,_,staging = inventory(run,collect_pending=True)
+                if not staging:
+                    same_original()
+                    _require(control(intent_path)[1]==intent_raw,'ntfs.original_intent_mismatch')
+                    terminal,_ = control(receipt_path)
+                    same_original()
+                    _require(time.monotonic()<deadline,'ntfs.original_history_unresolved')
+                    native_closure(run,terminal)
+                    same_original()
+                    return
+            remaining = deadline-time.monotonic()
+            _require(remaining>0,'ntfs.original_history_unresolved')
+            time.sleep(min(_OPERATIONAL_LOCK_RETRY_SECONDS,remaining))
+
+    def check_history(deadline,check_lock):
         with os.scandir(runs) as entries:
             for entry in entries:
-                run=runs/entry.name;safe_info(run,directory=True)
+                run=runs/entry.name;run_identity=safe_info(run,directory=True)
                 if _recovery_selection is not None and entry.name==_recovery_selection.run_id:
                     # Exact fully verified original, re-read UNDER this common
                     # lock. Every other run keeps the original refusal barrier.
@@ -1874,29 +1944,29 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
                             profile_digest('intent',recovered_intent))
                         verify_saved_recovery(selected,verified)
                     continue
-                names,attachments=inventory(run)
+                names,attachments,observed,staging=inventory(run,collect_pending=True)
                 abandoned=re.fullmatch(r'\.abandoned-(.+)-([0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15})',entry.name)
                 if abandoned:
                     validate_run_id(abandoned.group(1))
-                    _require('intent.json' not in names and 'receipt.json' not in names,
+                    _require(not staging and 'intent.json' not in names and 'receipt.json' not in names,
                         'ntfs.original_history_unresolved')
                     continue
                 validate_run_id(entry.name)
                 _require('intent.json' in names or 'receipt.json' in names,
                     'ntfs.original_history_unresolved')
-                if 'native-terminal-proof.json' in attachments:
-                    _require('receipt.json' in names, 'ntfs.original_history_unresolved')
+                if not staging and 'native-terminal-proof.json' in attachments and 'receipt.json' in names:
                     terminal,_ = control(run/'receipt.json')
                     native_closure(run,terminal)
                     continue
                 if 'intent.json' not in names:
+                    _require(not staging and 'native-terminal-proof.json' not in attachments,'ntfs.original_history_unresolved')
                     receipt,_=control(run/'receipt.json')
                     _require(type(receipt) is dict,'ntfs.original_receipt_binding_mismatch')
                     selected=historical_binding(receipt.get('contract'),receipt.get('core'),run_id=entry.name,
                         _pre_intent_rejection=True)
                     no_effect_receipt(receipt,entry.name,attachments,planned=False,selected=selected)
                     continue
-                intent,_=control(run/'intent.json')
+                intent,intent_raw=control(run/'intent.json')
                 _require(type(intent) is dict and intent.get('phase_intent_version')=='1.2',
                     'ntfs.original_native_intent_required')
                 native=intent.get('native_binding')
@@ -1915,7 +1985,10 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
                         'ntfs.original_installation_binding_mismatch')
                 # No POSIX observer for an executed native target. Terminal-looking
                 # receipts/EOF/no-effect/exit status cannot close a retained worker.
-                _require(intent['execution_requested'] is False, 'ntfs.original_history_unresolved')
+                if intent['execution_requested'] is True:
+                    await_native_terminal(run,intent_raw,deadline,check_lock,run_identity,observed)
+                    continue
+                _require(not staging and intent['execution_requested'] is False, 'ntfs.original_history_unresolved')
                 _require('receipt.json' in names, 'ntfs.original_history_unresolved')
                 receipt,_=control(run/'receipt.json')
                 no_effect_receipt(receipt,entry.name,attachments,planned=True,selected=selected)
@@ -1972,7 +2045,7 @@ def _guard_native_original_intents(read_binding, *, history_bindings=None, _reco
                 check_lock()
                 if _common_flock_test is not None:
                     _common_flock_test.before_history(lock.fileno())
-                check_history();check_lock()
+                check_history(lock._checked_acquire_deadline,check_lock);check_lock()
                 try:
                     yielded=True
                     yield None

@@ -459,13 +459,21 @@ class _InspectionMCPCallOwner:
                         # The unchanged validated CommandResult1.0 has NO
                         # inspection_required member. New/uncertain generations
                         # cannot be treated as a legacy completed execute ACK.
+                        disposition=ack.get('execution_disposition')
+                        intent_fields=('intent_digest','effect_plan_digest')
+                        if disposition=='reused_existing':
+                            # Completed reuse owns a new receipt and no new intent or effect plan.
+                            evidence_consistent=(ack.get('mutation_attempted') is False
+                                and all(field in ack and ack[field] is None for field in intent_fields))
+                        else:
+                            evidence_consistent=all(ack.get(field) is not None for field in intent_fields)
                         _require(ack.get('stage3_command_result_version')=='1.0'
                             and 'inspection_required'not in ack and ack.get('success')is True
                             and ack.get('terminal_status')=='succeeded_verified'
-                            and ack.get('execution_disposition')in {'executed','reused_existing'}
+                            and disposition in {'executed','reused_existing'}
+                            and ack.get('command')=='execute' and ack.get('run_id')==run_id
                             and ack.get('error')is None and ack.get('blockers')==[]
-                            and all(ack.get(field)is not None for field in
-                                ('run_id','receipt_digest','intent_digest','effect_plan_digest')),
+                            and ack.get('receipt_digest') is not None and evidence_consistent,
                             'input_stage.execute_uncertain')
                         self._held_launch=None  # Actual known finalized execute only.
                         self._input_publication_phase='inspect'
@@ -490,8 +498,9 @@ class _InspectionMCPCallOwner:
                                 raise
                             inspection_failure=error.code
                         else:
-                            for field in('run_id','receipt_digest','intent_digest','effect_plan_digest'):
-                                _require(inspected.get(field)==ack.get(field)and ack.get(field)is not None,
+                            for field in('run_id','receipt_digest','execution_disposition','mutation_attempted',
+                                    *intent_fields):
+                                _require(field in inspected and inspected[field]==ack[field],
                                     'input_stage.inspect_ack_mismatch')
                             _require(inspected['exit_code']==0
                                 and inspected.get('stage3_command_result_version')=='1.0'

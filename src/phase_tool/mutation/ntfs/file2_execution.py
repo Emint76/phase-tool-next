@@ -409,18 +409,47 @@ def validate_file2_parent_finalization(reply,checked,*,grant_data,effect,expecte
             'accepted_content_length':effect['content_length'],
             'accepted_chunks':(effect['content_length']+_CHUNK-1)//_CHUNK}),
         'ntfs.file2_end_mismatch')
-    worker_after=validate_file2_observation({'observation_version':'2.0','state':receipt['after'],
-        'native':physical['after'],'grant':physical['grant'],'locator':physical['locator'],
-        'handles_finalized':True},grant_data,effect['target']['relative_locator'])
-    _require(canonical_bytes(worker_after['state'])==canonical_bytes(observed['state'])
-        and canonical_bytes(worker_after['native'])==canonical_bytes(observed['native']),
-        'ntfs.worker_observer_mismatch')
     trace=physical['mutation_trace']
     _require(type(trace) is dict and type(trace.get('acknowledged_recorded_event_count')) is int
         and trace['acknowledged_recorded_event_count']>=1 and trace.get('capture_complete') is True
         and type(trace.get('unacknowledged_records_upper_bound')) is int
         and trace['unacknowledged_records_upper_bound']==0 and trace.get('capture_errors')==[],
         'ntfs.worker_physical_binding_mismatch')
+    if receipt['status'] == 'indeterminate' and physical['after'] is None:
+        # A closed worker may have no verified post-write state. Retain its
+        # exact failure and use the independently observed target only when
+        # it still identifies the object created by this invocation.
+        unknown = {'known': False, 'exists': None, 'digest': None, 'length': None, 'head_token': None}
+        error = receipt['error']
+        _require(canonical_bytes(receipt['after']) == canonical_bytes(unknown)
+            and type(error) is dict and error.get('code') in {
+                'ntfs.write_failed', 'ntfs.flush_failed', 'ntfs.namespace_flush_failed'}
+            and receipt['verification_refs'] == []
+            and type(receipt['bytes_written']) is int
+            and 0 <= receipt['bytes_written'] <= effect['content_length'],
+            'ntfs.worker_receipt_binding_mismatch')
+        records = trace.get('records')
+        _require(type(records) is list, 'ntfs.worker_physical_binding_mismatch')
+        creates = [event for event in records if type(event) is dict and event.get('api') == 'NtCreateFile']
+        _require(len(creates) == 1, 'ntfs.worker_physical_binding_mismatch')
+        created, = creates
+        _require(created.get('effect_state') == 'created' and created.get('directory') is False
+            and created.get('output_handle_present') is True
+            and type(created.get('disposition')) is int and created['disposition'] == 2
+            and created.get('return_status') == created.get('io_status') == '0x00000000'
+            and created.get('leaf') == observed['locator'].rsplit('/', 1)[-1],
+            'ntfs.worker_physical_binding_mismatch')
+        _require(observed['state']['exists'] is True
+            and observed['native']['native_identity'] == created.get('object_identity')
+            and observed['state']['length'] == receipt['bytes_written'],
+            'ntfs.worker_observer_mismatch')
+    else:
+        worker_after=validate_file2_observation({'observation_version':'2.0','state':receipt['after'],
+            'native':physical['after'],'grant':physical['grant'],'locator':physical['locator'],
+            'handles_finalized':True},grant_data,effect['target']['relative_locator'])
+        _require(canonical_bytes(worker_after['state'])==canonical_bytes(observed['state'])
+            and canonical_bytes(worker_after['native'])==canonical_bytes(observed['native']),
+            'ntfs.worker_observer_mismatch')
     if receipt['status']=='applied_verified':
         _require(physical['primary_error'] is None
             and receipt['error'] is None and type(receipt['bytes_written']) is int

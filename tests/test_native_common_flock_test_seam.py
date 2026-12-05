@@ -201,8 +201,9 @@ class CommonFlockObserverModels(unittest.TestCase):
     def test_actual_guard_and_lifecycle_seam_ordering_default_none(self):
         tree=ast.parse((CANDIDATE/'core.py').read_bytes());fn=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='_guard_native_original_intents')
         source=ast.get_source_segment((CANDIDATE/'core.py').read_text(),fn)
-        self.assertLess(source.index('_common_flock_test.before_history'),source.index('check_history();check_lock()'))
-        self.assertLess(source.index('check_history();check_lock()'),source.index('yield None'))
+        checked_history='check_history(lock._checked_acquire_deadline,check_lock);check_lock()'
+        self.assertLess(source.index('_common_flock_test.before_history'),source.index(checked_history))
+        self.assertLess(source.index(checked_history),source.index('yield None'))
         lifecycle=(CANDIDATE/'mutation/ntfs/lifecycle.py').read_text()
         self.assertLess(lifecycle.index('installed.admit('),lifecycle.index('_take_common_flock_test('))
         self.assertLess(lifecycle.index('context.common_guard_finalized = True'),lifecycle.index('_common_flock_test.guard_return()'))

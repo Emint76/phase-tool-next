@@ -175,12 +175,15 @@ class LinuxNativeChannel:
         raw = None
         primary = None
         value = None
+        root_refusal = None
         inspection_deadline = None
         try:
             self._usable()
             _require(self._gate.acquire(blocking=False), 'ntfs.channel_reentrant_call')
             acquired = True
             self._usable()
+            _require(not getattr(self, '_inspection_root_refused', False),
+                     'ntfs.channel_observation_consumed')
             self._request(kind, run_id, intent_digest, payload)
             _require(kind not in self._EXECUTE_KINDS or not self._possible_dispatch, 'ntfs.channel_execution_consumed')
             common = {'protocol': 'phase.native.pipe', 'version': self._PROTOCOL_VERSION, 'channel_id': self.channel_id,
@@ -224,11 +227,21 @@ class LinuxNativeChannel:
                          and set(remote) == {'code', 'message', 'details'} and type(remote['code']) is str
                          and type(remote['message']) is str and type(remote['details']) is dict,
                          'ntfs.channel_response_shape')
-                raise PhaseError('ntfs.channel_remote_failure', details={'remote_error': remote})
-            _require(response['error'] is None and type(response['value']) is dict, 'ntfs.channel_response_shape')
-            self._usable()
-            # This is an ACK, not a validated effect/proof or process-exit fact.
-            value = response['value']
+                if (kind == 'observe_file' and self._PROTOCOL_VERSION == '1.3'
+                        and getattr(self, '_inspection_only', False) and not self._possible_dispatch
+                        and remote['code'] == 'ntfs.granted_root_identity_mismatch' and remote['details'] == {}):
+                    # The verified read refused before opening the leaf. The
+                    # channel can only be sealed for this terminal refusal.
+                    self._inspection_root_refused = True
+                    root_refusal = remote['code']
+                else:
+                    raise PhaseError('ntfs.channel_remote_failure', details={'remote_error': remote})
+            else:
+                _require(response['error'] is None and type(response['value']) is dict,
+                         'ntfs.channel_response_shape')
+                self._usable()
+                # This is an ACK, not a validated effect/proof or process-exit fact.
+                value = response['value']
         except BaseException as error:
             self._failed = True
             primary = error
@@ -258,6 +271,8 @@ class LinuxNativeChannel:
             raise NativeChannelError('ntfs.channel_exchange_unknown', possible_dispatch=self._possible_dispatch,
                 details={'request_digest': None if raw is None else digest_bytes(raw), 'sequence': self._sequence,
                          'primary': _primary(primary)}) from primary
+        if root_refusal is not None:
+            raise PhaseError(root_refusal)
         return value
 
     def observe_file(self, *, run_id: str, root_binding: str, locator: str,

@@ -309,13 +309,21 @@ def staged_file_result(candidate,request,outer):
     if status=='verified':
         version={'file_create.v1':'1.0','file_create.v2':'2.0'}.get(contract['id'])
         limit=1024**2 if version=='1.0' else 2*1024**3
+        disposition=candidate['execution_disposition']
+        intent_fields=('intent_digest','effect_plan_digest')
+        if disposition=='reused_existing':
+            execution_proof=(candidate['mutation_attempted'] is False
+                and all(candidate[field] is None for field in intent_fields))
+        else:
+            execution_proof=(candidate['mutation_attempted'] is not None
+                and all(digest(candidate[field]) for field in intent_fields))
         need(version is not None and request['publication_version']==version
             and request['root_binding']=='phase_result_root' and candidate['error']is None
-            and candidate['inspection_required']is False and candidate['mutation_attempted']is not None
-            and candidate['execution_disposition']in {'executed','reused_existing'}
+            and candidate['inspection_required']is False and execution_proof
+            and disposition in {'executed','reused_existing'}
             and digest(candidate['content_digest']) and candidate['content_digest']==request['expected_digest']
             and type(candidate['content_length'])is int and 0<=candidate['content_length']<=limit
-            and all(digest(candidate[field]) for field in ('receipt_digest','intent_digest','effect_plan_digest')),
+            and digest(candidate['receipt_digest']),
             'native verified file result proof')
     if status=='rejected_before_write':
         # A staged File1 occupancy rejection can carry the finalized Core

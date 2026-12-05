@@ -999,6 +999,9 @@ def inspect_run(
         except _ObservedNativeIdentityMismatch:
             raise
         except (OSError, PhaseError) as exc:
+            if (_native_authority is not None and contract.document['identity']['id'] == 'file_create.v2'
+                    and isinstance(exc, PhaseError) and exc.code == 'ntfs.granted_root_identity_mismatch'):
+                raise
             raise PhaseError("inspection.target_mismatch", canonical_result["locator"]) from exc
         if appended is not None:
             if not receipt["effect_receipts"] or receipt["effect_receipts"][0].get("kind") != "append_record":

@@ -8,6 +8,7 @@ import errno
 import multiprocessing
 import os
 import sys
+import time
 from unittest.mock import patch
 import pytest
 from jsonschema.exceptions import ValidationError
@@ -188,9 +189,14 @@ def test_actual_cross_process_contention_uses_one_same_inode_for_all_three_roles
     parent,child=context.Pipe();process=context.Process(target=competing_guard,args=(leaves,contending,child))
     try:
         with guard(bindings,history,holding):
+            started=time.monotonic()
             process.start();child.close()
-            assert parent.poll(10),'child did not reach actual kernel contention'
+            # Includes spawn, imports and exact registry binding before the
+            # contender even calls flock. Keep a finite harness deadline, not
+            # a 10 s performance requirement under parallel test collection.
+            assert parent.poll(60),f'child did not reach actual kernel contention after {time.monotonic()-started:.3f}s'
             first=parent.recv();assert first[0]=='contended'
+            print(f'spawn-to-kernel-contention monotonic: {time.monotonic()-started:.3f}s')
             info=next((roots['native-claims']/'.phase'/'locks').iterdir()).stat()
             assert first[1:3]==(info.st_dev,info.st_ino)
             assert first[3] in {errno.EAGAIN,errno.EACCES,errno.EWOULDBLOCK}

@@ -60,7 +60,7 @@ def _facts(binding, manifest, receipt, proof):
     grant = manifest['root_grants'] if version2 else manifest['root_grants'][0]
     _require(set(physical['observations']) <= {'pre_operation','post_operation'},
         'ntfs.native_proof_shape')
-    for wrapped in physical['observations'].values():
+    for slot, wrapped in physical['observations'].items():
         _require(set(wrapped) == {'run_id','observation'} and wrapped['run_id'] == receipt['run_id'],
             'ntfs.native_proof_shape')
         item = wrapped['observation']
@@ -69,7 +69,10 @@ def _facts(binding, manifest, receipt, proof):
             validate_bundle_observation(item,grant,item['locator'])
         elif file2:
             from .file2_execution import validate_file2_observation
-            validate_file2_observation(item,grant,item['locator'])
+            precheck=(slot=='pre_operation' and no_dispatch
+                and receipt['terminal_status']=='rejected'
+                and 'target.destination_exists' in receipt['blockers'])
+            validate_file2_observation(item,grant,item['locator'],_destination_precheck=precheck)
         elif not version1 and not version2:
             _observation(item, grant, item['locator'])
     if no_dispatch:

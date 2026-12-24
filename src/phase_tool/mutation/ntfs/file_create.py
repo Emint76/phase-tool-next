@@ -109,11 +109,14 @@ def _validate_no_effect_receipt(receipt, trace, *, references, reason):
 
 
 def _observe(scope: NativeScopedTarget, *, expected: NativeIdentity | None = None,
-             _maximum_bytes: int = _CONTENT_LIMIT) -> tuple[dict[str, Any], dict[str, Any]]:
+             _maximum_bytes: int = _CONTENT_LIMIT,
+             _file2_destination_precheck: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     # Four code-owned contract bounds; the default file-create role retains
     # its original 1 MiB behavior. No request supplies a size selector.
     _require(type(_maximum_bytes) is int and _maximum_bytes in (_CONTENT_LIMIT,16*1024**2,2*1024**3,512*1024),
              'ntfs.invalid_observation_bound')
+    _require(not _file2_destination_precheck or (_maximum_bytes == 2*1024**3 and expected is None),
+             'ntfs.invalid_observation_scope')
     _require(not scope._missing_ancestors,'ntfs.partial_scope_has_no_leaf_parent')
     io = scope.io
     scope.assert_bound()
@@ -131,18 +134,27 @@ def _observe(scope: NativeScopedTarget, *, expected: NativeIdentity | None = Non
         identity = io.identity(handle)
         length = facts['length']
         digest = None
+        # A stable multi-link object can only prove that create's destination
+        # is occupied. Do not read its content or use it as result evidence.
+        presence_only = (_file2_destination_precheck and facts['links'] > 1)
         if _maximum_bytes in (16*1024**2,512*1024):
             _require(length <= _maximum_bytes,
                 'ntfs.version2_file_too_large' if _maximum_bytes==512*1024 else 'ntfs.version1_file_too_large')
-        if length <= _maximum_bytes:
+        if not presence_only and length <= _maximum_bytes:
             digest,observed = io.hash_file(handle,length)
             _require(observed == length,'ntfs.observation_length_mismatch')
-        if _maximum_bytes != _CONTENT_LIMIT:
+        if presence_only:
+            scope.assert_file_name(handle,identity)
+            final = io.assert_object(handle,directory=False,expected=identity)
+            _require(final['length'] == length and final['links'] == facts['links'],
+                     'ntfs.file2_observation_changed')
+        elif _maximum_bytes != _CONTENT_LIMIT:
             final = io.assert_object(handle,directory=False,expected=identity)
             _require(final['length'] == length and final['links'] == facts['links'] == 1,
                      'ntfs.version1_observation_changed' if _maximum_bytes==16*1024**2 else
                      'ntfs.version2_observation_changed' if _maximum_bytes==512*1024 else 'ntfs.file2_observation_changed')
-        scope.assert_file_name(handle,identity)
+        if not presence_only:
+            scope.assert_file_name(handle,identity)
         state = {'known':True,'exists':True,'digest':digest,'length':length,'head_token':None}
         proof = {'exists':True,'native_identity':identity.as_dict(),'length':length,
                  'digest':digest,'link_count':facts['links']}

@@ -212,8 +212,11 @@ class _NativeWindowsParent:
                 from .version2_observation import observe_version2_file,validate_version2_observation
                 answer=validate_version2_observation(observe_version2_file(_grant(grant),locator,expected=expected),grant,locator)
             elif self._file2:
-                from .file2_execution import observe_file2_file,validate_file2_observation
-                answer=validate_file2_observation(observe_file2_file(_grant(grant),locator,expected=expected),grant,locator)
+                from .file2_execution import observe_file2_file
+                precheck=(not self._inspection_only and not self._consumed
+                    and value['run_id']==self._launch.run_id and expected is None)
+                answer=observe_file2_file(_grant(grant),locator,expected=expected,
+                    _destination_precheck=precheck)
             elif self._version1:
                 from .version1_observation import observe_version1_file,validate_version1_observation
                 answer=validate_version1_observation(observe_version1_file(_grant(grant),locator,expected=expected),grant,locator)

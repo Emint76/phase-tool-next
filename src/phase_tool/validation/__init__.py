@@ -224,9 +224,14 @@ class ValidatorRunner:
         if identifier == "validator.destination_absent_v1":
             if self._native_authority is not None:
                 self._native_authority.require_contract(contract)
-                observation = self._native_authority.observe(run_id=_native_run_id,
-                    root_binding=contract.document["canonical_result"]["root_binding"],
-                    locator=value["target_locator"])
+                target = {"run_id": _native_run_id,
+                          "root_binding": contract.document["canonical_result"]["root_binding"],
+                          "locator": value["target_locator"]}
+                if contract.document["identity"]["id"] == "file_create.v2":
+                    from ..mutation.ntfs.file2_execution import observe_file2_destination
+                    observation = observe_file2_destination(self._native_authority, **target)
+                else:
+                    observation = self._native_authority.observe(**target)
                 exists = observation["state"]["exists"]
             else:
                 root = self._target_root(contract, root_bindings)

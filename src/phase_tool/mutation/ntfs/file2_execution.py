@@ -296,8 +296,32 @@ def run_file2_worker(pipe,projection,channel_id,*,_transfer_deadline_ns,_binary_
             'worker_exit_established':False}) from (transport_error or close_error)
 
 
-def validate_file2_observation(raw, grant_data, locator):
-    """Fixed2GiB hash scope; larger pre-existing objects truthfully have no digest."""
+def observe_file2_destination(authority, *, run_id, root_binding, locator):
+    """Consume File2's current pre-operation observation slot, never a result read."""
+    authority._usable()
+    grant=parse_json_bytes(authority._grant_bytes)
+    _require(root_binding==grant['root_binding'],'ntfs.effect_grant_mismatch')
+    locator=safe_relative_locator(locator)
+    _require(authority._file2 and not authority._inspection_only and not authority._dispatch_attempted
+        and not authority.channel.possible_dispatch and run_id==authority._run_id,
+        'ntfs.invalid_observation_scope')
+    slot='pre_operation'
+    _require(slot not in authority._observations,'ntfs.duplicate_current_observation')
+    reply=authority.channel.observe_file(run_id=run_id,root_binding=root_binding,locator=locator)
+    try:
+        value=validate_file2_observation(reply,grant,locator,_destination_precheck=True)
+    except PhaseError as error:
+        # A malformed ACK cannot prove presence even if FINISH succeeds.
+        from .channel import NativeChannelError
+        raise NativeChannelError('ntfs.file2_precheck_unknown',
+            possible_dispatch=authority.channel.possible_dispatch,
+            details={'observation_error':error.code}) from error
+    authority._observations[slot]=canonical_bytes({'run_id':run_id,'observation':value})
+    return value
+
+
+def validate_file2_observation(raw, grant_data, locator, *, _destination_precheck=False):
+    """Ordinary File2 observation, or presence-only evidence for a create refusal."""
     grant=_grant(grant_data);locator=safe_relative_locator(locator)
     _require(type(raw) is dict and set(raw)=={'observation_version','state','native',
         'grant','locator','handles_finalized'} and raw['observation_version']=='2.0'
@@ -311,13 +335,16 @@ def validate_file2_observation(raw, grant_data, locator):
         and native['exists'] is state['exists'],'ntfs.file2_observer_response_shape')
     if state['exists']:
         _require(set(native)=={'exists','native_identity','length','digest','link_count'}
-            and type(native['link_count']) is int and native['link_count']==1
+            and type(native['link_count']) is int and (native['link_count']==1
+                or (_destination_precheck and native['link_count']>1))
             and type(state['length']) is int and state['length']>=0
             and type(native['length']) is int and native['length']==state['length']
             and native['digest']==state['digest'],'ntfs.file2_observer_response_shape')
         identity=NativeIdentity.parse(native['native_identity'])
         _require(identity.volume_serial==grant.root_identity.volume_serial,'ntfs.observer_volume_mismatch')
-        if state['length']<=FILE_LIMIT:
+        if native['link_count']>1:
+            _require(state['digest'] is None,'ntfs.file2_observer_response_shape')
+        elif state['length']<=FILE_LIMIT:
             _require(type(state['digest']) is str and _DIGEST.fullmatch(state['digest']) is not None,
                 'ntfs.observer_digest_required')
         else:
@@ -328,7 +355,7 @@ def validate_file2_observation(raw, grant_data, locator):
     return parse_json_bytes(canonical_bytes(raw))
 
 
-def observe_file2_file(grant,locator,*,expected=None):
+def observe_file2_file(grant,locator,*,expected=None,_destination_precheck=False):
     """Actual separate native RO role; same namespace scope/hash/read API."""
     from .native import NativeIO
     from .scoped import NativeRootGrant,NativeScopedTarget
@@ -340,10 +367,12 @@ def observe_file2_file(grant,locator,*,expected=None):
         NativeIdentity.parse(expected.as_dict())
     io=NativeIO()
     with NativeScopedTarget(io,grant,locator) as scope:
-        state,proof=_observe(scope,expected=expected,_maximum_bytes=FILE_LIMIT)
+        state,proof=_observe(scope,expected=expected,_maximum_bytes=FILE_LIMIT,
+            _file2_destination_precheck=_destination_precheck)
     _require(not io._handles,'ntfs.observer_handle_finalization_unknown')
     return validate_file2_observation({'observation_version':'2.0','state':state,'native':proof,
-        'grant':grant.as_dict(),'locator':locator,'handles_finalized':True},grant.as_dict(),locator)
+        'grant':grant.as_dict(),'locator':locator,'handles_finalized':True},grant.as_dict(),locator,
+        _destination_precheck=_destination_precheck)
 
 
 def validate_file2_parent_completion(reply,*,context,grant_data,effect):

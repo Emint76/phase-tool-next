@@ -87,12 +87,40 @@ pinned plans and approved scopes remain immutable.
   controls or the product's formal qualification status.
 
 For the pending SOL-ARCHIVE engineering evidence package, preserve the
-established Phase 1.1 Evidence/Raw method. A new approved F4 binding still needs
-the actual endpoint and canonical storage identity, exact transport inputs,
-independently checked unused locators, applicable reserve and fresh capacity
-evidence, and the required prepare/physical authorizations. The previous
-refusals remain valid historical records. No archival action is authorized by
-this policy document alone.
+established Phase 1.1 Evidence/Raw canonical destination and external
+retention of primary evidence. The previous F4 refusals remain valid
+historical records.
+
+### Owner-approved prospective archival route (2026-12-25)
+
+The owner approves evaluation and preparation of the existing Phase 1.1
+high-level File Create v2 route for ordinary engineering evidence archival,
+rather than developing another campaign-specific F4 controller. The
+[reference integration guide](https://github.com/Emint76/phase-tool-next/blob/5ba874f77e9225aae29e6c84cfc3f776df557c9c/docs/development/RC01-INTEGRATION.md)
+documents publication version 2.0 and independent inspection. Prefer the
+existing admitted MCP interface; use the documented CLI only where the
+local integration policy permits it.
+
+Before any canonical write, the competent local archive authority must
+confirm that this ordinary publication route is permitted for the exact
+canonical destination and input, including any required catalogue/index
+and retention semantics. Establish the accepted installed Phase 1.1
+artifact, actual endpoint, physical pool and disjoint roots, unused
+locator(s), input byte identity and fresh resource preflight under the
+approved double-headroom policy. Obtain all required exact preparation
+and physical authorizations. After one authorized publication, require
+the ordinary receipt, independent read-only inspection and readback
+matching the original length and SHA-256. Retain all original evidence
+and stop on an unresolved result without automatic retries.
+
+The product's ability to publish opaque bytes does not establish
+permission to use a protected archive destination or supersede an
+archive-specific format or indexing requirement. If the responsible
+authority requires F4, its existing enforced checks and scope remain
+binding until an authorized successor is accepted. Do not select another
+endpoint, root, key, locator or invocation mechanism to evade a refusal.
+This documentation decision authorizes no physical operation, changes no
+executable control, and grants no qualification or release credit.
 
 The following sections record the historical campaign rules. Their fixed cap
 is not the policy for new project work, but remains enforced wherever an

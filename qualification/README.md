@@ -52,6 +52,53 @@ commands and ownership map. A fresh campaign UUID and ownership manifest are
 mandatory. No container/volume is accepted by name alone; labels, IDs and mounts
 must match. No cleanup is currently implemented: retain owned resources.
 
+## Owner-approved prospective resource policy (2026-12-25)
+
+This permanent PCR Hepatitis project policy applies to new engineering,
+qualification and archival work. It replaces the fixed 32 GiB cumulative
+campaign budget as a prospective project-management constraint. The owner
+approved this decision on 2026-12-25. Previous campaign records, verdicts,
+pinned plans and approved scopes remain immutable.
+
+- For each actual affected physical storage pool, use a reasonable estimate of
+  incremental peak demand, including simultaneous copies and temporary/control
+  data. If measured free space minus the mandatory operating reserve is at least
+  twice that estimate, resource capacity is sufficient. Do not reconstruct
+  historical consumption merely to enforce an arbitrary cumulative quota.
+- If an incremental demand cannot reasonably be quantified, do not invent a
+  numerical budget or block work solely because an estimate is unavailable.
+  Still establish actual destination and backing identity, measure available
+  capacity and preserve mandatory reserves; apply necessary live safety checks
+  and stop on unsafe conditions. An unknown estimate is not proof of capacity.
+- Retain the existing mandatory 4 GiB operating reserve on each applicable pool
+  and all other mandatory product, filesystem, platform, isolation, ownership,
+  admission, contract and safety constraints. Count shared backing capacity
+  together, rather than counting it twice. The policy does not alter payload,
+  protocol, timeout, memory or product guarantees.
+- Prefer a fresh bounded capacity observation and a simple peak estimate for
+  bounded small operations. Use more detailed planning and monitoring only when
+  necessary for the actual risk or required by an applicable approved gate.
+- No historical ledger rewrite, guard suppression, artificial admission,
+  automatic retry or grandfathered authority. Where an existing pinned
+  controller, F4 wrapper, plan, approval or resource matrix enforces the old
+  cap, issue an explicitly reviewed prospective successor through its normal
+  authorization process before use. Do not run that route while the existing
+  binding rejects it. This document changes project policy, not executable
+  controls or the product's formal qualification status.
+
+For the pending SOL-ARCHIVE engineering evidence package, preserve the
+established Phase 1.1 Evidence/Raw method. A new approved F4 binding still needs
+the actual endpoint and canonical storage identity, exact transport inputs,
+independently checked unused locators, applicable reserve and fresh capacity
+evidence, and the required prepare/physical authorizations. The previous
+refusals remain valid historical records. No archival action is authorized by
+this policy document alone.
+
+The following sections record the historical campaign rules. Their fixed cap
+is not the policy for new project work, but remains enforced wherever an
+unchanged approved controller or binding requires it until an authorized
+successor is ready.
+
 ## Resource admission for REF and MIX (2026-11-11)
 
 The campaign owner approved a separately calculated free-space requirement for

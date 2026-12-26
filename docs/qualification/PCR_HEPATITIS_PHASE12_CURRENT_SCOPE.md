@@ -22,6 +22,48 @@ Tested candidate: Phase 1.2.0rc1 MIX, source `8670bb542c299a0a4b2e9c2edddec62395
 
 Before recommending controlled operational use, establish actual isolation and applicable safety, deployment, independent inspection and recovery requirements for the intended routes. Assess remaining applicable tests against the documented use case, including path/identity protection, runtime lifetime, abnormal termination and unknown-result handling. Retain all unresolved evidence; do not treat untested behavior as absent, verified, or unsupported solely on the basis of this scope document. A newly built candidate requires affected regressions and appropriate acceptance; no automatic transfer of CI190 results.
 
+## Owner-approved A05-D deferral — 2026-12-26
+
+For the next limited operational delivery of Phase 1.2 MIX for PCR Hepatitis,
+the owner approves moving the full physical dynamic A05 (A05-D) campaign to
+extended qualification. A05-D remains NOT_VERIFIED, not PASS or N/A; its
+original requirements, negative results, counts and acceptance criteria remain
+intact. This decision does not remove any path, identity, reparse-point,
+admission or other protection, and does not change any product contract.
+
+The intended use is one agent harness per Phase instance, with its own
+isolated writable area and no concurrent independent writes to that area.
+Before controlled operational acceptance:
+
+- Establish and review actual deployment isolation, including the absence of
+  other untrusted or independent writers that can alter the relevant namespace
+  during Phase operations. An agent-count assumption or a directory name is
+  not evidence of isolation.
+- Retain static A05 (A05-S) acceptance and applicable component-level dynamic
+  protection checks; assess their exact build, scope and affected regressions.
+  The historical static PASS does not establish dynamic protection.
+- Preserve mandatory path/identity protection, lifecycle, recovery, independent
+  verification, installation and admission requirements for the intended
+  operations. If the necessary operating constraints cannot be established,
+  stop and retain the operational blocker.
+
+Do not provision a separate computer or VM solely to complete A05-D during
+this limited engineering stage. Preserve the historical test area and records;
+this decision grants no permission to reuse, modify or delete them, to change
+Windows policies, privileges or settings, or to run physical A05-D tests.
+
+Full dynamic qualification must be completed on a separately authorized,
+suitable environment before claiming full supported MIX qualification or
+extending support to environments where the isolation assumptions do not
+hold. See [A05 stand requirements](A05_STAND_REQUIREMENTS.md).
+A limited delivery must explicitly state these restrictions and unverified
+coverage in its acceptance and release documentation. This scope decision
+is not itself operational acceptance, a qualified-profile activation, a
+waiver of existing mandatory admission gates, or merge/release authorization.
+If an unchanged mandatory gate requires A05-D evidence, it remains binding;
+do not bypass it. Any prospective change of supported scope and admission
+requires explicit review and approval through the normal procedure.
+
 ## Relationship to formal qualification
 
 The historical [scenario resource index](../../qualification/scenario_resource_index_v1.json), [remaining formal qualification](FINAL_QUALIFICATION_REMAINING.md), original plan and prior verdicts remain unchanged. The full qualification campaign, its mandatory variants, repetitions, admission and release gates are not satisfied or waived. This clarification scopes the current engineering work, not the formal supported MIX release claim. In particular, deferring B01 does not turn it into PASS or N/A in the historical ledger. Other common-target concurrency-dependent cases require individual applicability review rather than blanket waiver. Canonical Evidence/Raw archival remains a separate authorized operation.

@@ -34,7 +34,8 @@ def recovery_fixture():
     prepared={'stage_locator':prepared_locator(project),'device':native_stage(project)['stat_identity']['device'],
         'inode':native_stage(project)['stat_identity']['inode']}
     old=parse_json_bytes(project.context_bytes)
-    context={'native_recovery_context_version':'1.0','run_id':old['run_id'],
+    context={'native_recovery_context_version':'1.1',
+        'directory_binding':{k:native_stage(project)[k] for k in ('directory_count','directory_bindings_digest')},'run_id':old['run_id'],
         'intent_digest':old['intent_digest'],'effect_plan_digest':old['effect_plan_digest'],
         'installation_digest':old['installation_digest'],'operation_nonce':'8'*32,'channel_id':'9'*32,
         'original_operation_nonce':old['operation_nonce'],'preparation_digest':digest_bytes(canonical_bytes(prepared)),
@@ -99,9 +100,71 @@ class RecoveryProofComponentTests(unittest.TestCase):
             path.write_bytes(canonical_bytes({'diagnostic':'x'*(2*1024**2)}))
             with self.assertRaises(PhaseError):_record(path)
 
+    def test_original_reads_exact_checkpoint_generation_even_without_ack(self):
+        # Model storage/installation only. Use real wire correlation, prepared
+        # validation, trace, process-witness and closed-resource predicates.
+        from tempfile import TemporaryDirectory
+        from phase_tool.canonical import profile_digest
+        from phase_tool.installation import _NativeFileCreateReadBinding as Binding
+        from phase_tool.mutation.ntfs import bundle_recovery_original as reader
+        from phase_tool.mutation.ntfs.bundle_prepared import prepared_message
+        from .test_native_bundle_failure_paths import BundleFailureOwnershipTests
+        project, prepared, context = recovery_fixture()
+        plan = {'effects':[parse_json_bytes(project.effect_bytes)]}
+        intent = {'execution_requested':True,'run_id':context['run_id'],'idempotency':{'key':'request'},
+                  'contract':_BUNDLE2_CONTRACT_V2,'core':{'version':'1.0'},
+                  'effect_plan_digest':profile_digest('effect-plan',plan)}
+        digest = profile_digest('intent',intent)
+        worker_context = dict(parse_json_bytes(project.context_bytes),intent_digest=digest,
+                              effect_plan_digest=intent['effect_plan_digest'])
+        project = replace(project,context_bytes=canonical_bytes(worker_context))
+        receipt, physical, _ = BundleFailureOwnershipTests().create_model(project, drift=2)
+        self.assertEqual(receipt['status'],'indeterminate')
+        checkpoint = physical['prepared_checkpoint']
+        checkpoint['message'] = prepared_message(project, '1'*32, 123, checkpoint['message']['native'])
+        checkpoint['ack'] = None
+        physical['mutex_events'] = [{'api':name,'outcome':'returned','started_ns':i*10+1,
+            'returned_ns':i*10+2,'result':0 if name=='WaitForSingleObject' else 1}
+            for i,name in enumerate(['CreateMutexExW','WaitForSingleObject','ReleaseMutex','CloseHandle'])]
+        physical['mutation_trace'] = dict(capture_complete=True, capture_errors=[],
+            unacknowledged_records_upper_bound=0, raw_records_complete=True, omitted_middle_records=0,
+            records=[], acknowledged_recorded_event_count=0, canonical_jsonl_digest=digest_bytes(b''))
+        completion = dict(worker_completion_version='1.5',context=worker_context,pid=123,
+            physical_evidence=physical,effect_receipt=receipt,error=None,worker_exit_established=False)
+        parent = witness_parent() | dict(context=worker_context,completion=completion,
+                                         parent_execution_version='1.5',ingress_state='consumed')
+        details = dict(capture_version='1.1',parent_partial=parent)
+        failure = dict(run_id=intent['run_id'],intent_digest=digest,effect_plan_digest=intent['effect_plan_digest'],
+                       operation_nonce=worker_context['operation_nonce'],parent_error={'details':details})
+        records = {'intent.json':intent,'effect-plan.json':plan,'native-parent-failure.json':failure}
+        binding = Binding(canonical_bytes({'native_read_installation_version':'1.9'}),'model',Mock())
+
+        def read():
+            details['worker_completion_wire'] = wire_record(canonical_bytes(completion))
+            return reader.verify_original(binding,intent['run_id'],'request',digest)['directory_binding']
+
+        with (TemporaryDirectory() as root, patch.object(Binding,'check_evidence_root',return_value=Path(root)),
+              patch.object(Binding,'read',return_value=project),
+              patch.object(reader,'_record',side_effect=lambda path:records[path.name]),
+              patch.object(reader,'native_inventory',return_value={}),
+              patch.object(reader,'_verify_original_attachments'),
+              patch('phase_tool.prepared_binding.verify_prepared_binding',return_value=prepared),
+              patch('phase_tool.mutation.ntfs.failure.validate_native_parent_failure')):
+            self.assertEqual(read(),context['directory_binding'])
+            checkpoint['message']['native']['directory_bindings_digest']='sha256:'+'f'*64
+            with self.assertRaisesRegex(PhaseError,'directory_binding_mismatch'):
+                read()
+            physical['native_bundle_create_version']='1.1'
+            for key in physical.pop('directory_binding'):
+                del checkpoint['message']['native'][key]
+            with self.assertRaises(PhaseError):
+                read()
+            checkpoint['message']['bundle_prepared_version']='1.0'
+            self.assertIsNone(read())
+
     def test_ready_rejects_foreign_original_nonce_intent_install_and_full_inode(self):
         project,prepared,context=recovery_fixture()
-        ready={'native_recovery_ready_version':'1.0','context':context,'pid':123,'selected':'stage',
+        ready={'native_recovery_ready_version':'1.1','context':context,'pid':123,'selected':'stage',
             'native':native_stage(project),'mutex_state':'held','stage_lease':'retained'}
         validate_recovery_ready(ready,context=context,projection=project,prepared=prepared,expected_pid=123)
         for field in ('intent_digest','installation_digest','original_operation_nonce'):
@@ -228,7 +291,7 @@ class TerminalCaptureComponentTests(unittest.TestCase):
                 raise PhaseError('ntfs.test_prepared_ack_delivery_failed')
             return None
         parent._transfer_bundle=Mock(side_effect=transfer)
-        observation={'bundle_observation_version':'1.0','state':{'known':True,'exists':False,
+        observation={'bundle_observation_version':'1.1','state':{'known':True,'exists':False,
             'digest':None,'length':None,'head_token':None},'native':{'exists':False,'native_identity':None},
             'grant':grant,'locator':effect['target']['relative_locator'],'handles_finalized':True}
         value=error=None
@@ -294,7 +357,7 @@ class TerminalCaptureComponentTests(unittest.TestCase):
 
 
 class RemainingEffectComponentTests(unittest.TestCase):
-    def model(self,*,existing=False,wrong_identity=False,flush_error=False,rename_post_error=False):
+    def model(self,*,existing=False,wrong_identity=False,flush_error=False,rename_post_error=False, drift=None):
         project,prepared,context=recovery_fixture();native=native_stage(project)
         identity=NativeIdentity.parse(native['native_identity']);parent_id=NativeIdentity(identity.volume_serial,'3'*32)
         events=[];calls=[]
@@ -348,12 +411,27 @@ class RemainingEffectComponentTests(unittest.TestCase):
             calls.append(('authorize',deepcopy(ready)))
             return time.perf_counter_ns()+20_000_000_000
         authorize=Mock(side_effect=go)
+        samples = [deepcopy(native) for _ in range(3)]
+        if drift is not None:
+            samples[drift]['directory_bindings_digest'] = 'sha256:' + 'f'*64
         with patch('phase_tool.mutation.ntfs.mutating.NativeMutationIO',return_value=io), \
                 patch('phase_tool.mutation.ntfs.root_lock.NativeRootMutex',Lock), \
                 patch('phase_tool.mutation.ntfs.scoped.NativeScopedTarget',Scope), \
-                patch('phase_tool.mutation.ntfs.bundle_recovery_worker.verify_bundle_handle',return_value=native):
+                patch('phase_tool.mutation.ntfs.bundle_recovery_worker.verify_bundle_handle',side_effect=samples):
             result=execute_remaining(project,prepared,context,authorize=authorize)
         return result,calls,authorize,io
+
+    def test_directory_rebinding_stops_at_first_mismatch(self):
+        for existing in (False, True):
+            for cut in range(3):
+                with self.subTest(existing=existing, cut=cut):
+                    result, calls, authorize, io = self.model(existing=existing, drift=cut)
+                    self.assertIsNotNone(result['primary_error'])
+                    self.assertEqual(authorize.call_count, int(cut > 0))
+                    self.assertEqual(result['mutation_attempted'], cut == 2)
+                    self.assertEqual(sum(c[0]=='rename' for c in calls), int(not existing and cut == 2))
+                    self.assertIsNone(result['after'])
+                    self.assertFalse(io._handles)
 
     def test_remaining_stage_has_one_rename_one_flush_after_ready_and_closes_all_handles(self):
         result,calls,authorize,io=self.model()
@@ -403,11 +481,38 @@ class RemainingEffectComponentTests(unittest.TestCase):
         completion['mutex_events']=[{'api':name,'outcome':'returned','started_ns':i*10+1,
             'returned_ns':i*10+2,'result':0 if name=='WaitForSingleObject' else 1}
             for i,name in enumerate(['CreateMutexExW','WaitForSingleObject','ReleaseMutex','CloseHandle'])]
-        parent=witness_parent()|{'native_recovery_parent_version':'1.0','context':context,
+        parent=witness_parent()|{'native_recovery_parent_version':'1.1','context':context,
             'completion':completion,'completion_wire':wire_record(canonical_bytes(completion)),
             'operation_primary':None,'go_attempted':True}
-        original={'projection':project,'prepared':prepared}
+        original={'projection':project,'prepared':prepared,'directory_binding':deepcopy(context['directory_binding'])}
         self.assertEqual(verify_completion(parent,original,context),native_stage(project))
+        # Re-encode a self-consistent substitution: even READY, context and
+        # completion agreeing with each other must not replace the Original.
+        changed=deepcopy(parent)
+        changed_context=changed['context']
+        for row in (changed_context['directory_binding'],changed['completion']['ready']['native'],
+                    changed['completion']['after']):
+            row['directory_bindings_digest']='sha256:'+'a'*64
+        changed['completion']['context']=changed['completion']['ready']['context']=changed_context
+        changed['completion_wire']=wire_record(canonical_bytes(changed['completion']))
+        with self.assertRaisesRegex(PhaseError,'recovery.preparation_mismatch'):
+            verify_completion(changed,original,changed_context)
+        # Legacy saved completion is readable only with its own generation.
+        old=deepcopy(parent)
+        body=old['completion']
+        old['native_recovery_parent_version']=body['native_recovery_completion_version']='1.0'
+        body['ready']['native_recovery_ready_version']='1.0'
+        old['context']['native_recovery_context_version']='1.0'
+        for key in old['context'].pop('directory_binding'):
+            del body['after'][key],body['ready']['native'][key]
+        body['context']=body['ready']['context']=old['context']
+        old['completion_wire']=wire_record(canonical_bytes(body))
+        self.assertEqual(verify_completion(old,dict(original,directory_binding=None),old['context']),body['after'])
+        with self.assertRaises(PhaseError):
+            verify_completion(old,original,old['context'])
+        with patch('phase_tool.mutation.ntfs.mutating.NativeMutationIO') as ctor, self.assertRaises(PhaseError):
+            execute_remaining(project,prepared,old['context'],authorize=Mock())
+        ctor.assert_not_called()
         for mutate in ('flush_api','flush_status','parent_fid','source_fid','replace'):
             changed=deepcopy(parent);body=changed['completion'];records=body['mutation_trace']['records']
             rename=next(e for e in records if e['api']=='NtSetInformationFile')
@@ -487,7 +592,8 @@ class CanonicalRecoveryTerminalGuardTests(unittest.TestCase):
                        'idempotency': {'key': self.request_id}, 'contract': _BUNDLE2_CONTRACT_V2}
         self.intent_digest = profile_digest('intent', self.intent)
         self.plan = {'effects': [{'target': {'relative_locator': 'bundle'}}]}
-        self.original = {'intent': self.intent, 'plan': self.plan, 'contract': object(),
+        self.original = {'directory_binding': recovery_fixture()[2]['directory_binding'],
+                         'intent': self.intent, 'plan': self.plan, 'contract': object(),
                          'run': self.run_root, 'projection': object(), 'original_receipt': None,
                          'prepared': self.target['stat_identity'], 'parent': {'completion': {
                              'physical_evidence': {'stage_identity': self.target['native_identity']}}}}
@@ -655,6 +761,21 @@ class CanonicalRecoveryTerminalGuardTests(unittest.TestCase):
             return bundle_recovery.recover_native(SimpleNamespace(installation=installation), authority,
                 evidence_root=self.root, run_id=self.run_id, target_root=self.target_root, request_id=self.request_id,
                 expected_intent_digest=self.intent_digest, mode='commit_prepared')
+
+    def test_missing_original_binding_never_opens_continuation(self):
+        self.original['directory_binding'] = None
+        result = self.recover()
+        self.assertFalse(result.payload['success'])
+        self.assertEqual(result.payload['error'], 'recovery.directory_binding_required')
+        self.assertEqual(self.dispatches, 0)
+        self.assertFalse(self.records)
+
+    def test_repeated_observation_cannot_rebaseline_from_current_tree(self):
+        self.assertTrue(self.recover().payload['success'])
+        self.target['directory_bindings_digest'] = 'sha256:'+'f'*64
+        result = self.recover()
+        self.assertFalse(result.payload['success'])
+        self.assertEqual(self.dispatches, 1)
 
     def test_terminal_pair_uses_second_guard_then_repeat_observes_without_effect(self):
         first = self.recover()

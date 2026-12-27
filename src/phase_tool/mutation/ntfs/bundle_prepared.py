@@ -34,40 +34,43 @@ def prepared_message(projection, channel_id, pid, stage_native):
     """The supplied native data are from verify_bundle_handle, still leased."""
     from .bundle_execution import _bundle_projection_value
     value = _bundle_projection_value(projection)
-    message = {'bundle_prepared_version':'1.0','context':value['context'],
+    message = {'bundle_prepared_version':'1.1','context':value['context'],
         'channel_id':channel_id,'pid':pid,'stage_locator':prepared_locator(projection),
         'root_mutex_state':'held','stage_lease':'retained','native':stage_native}
     return validate_prepared_message(message,projection=projection,channel_id=channel_id,expected_pid=pid)
 
 
-def validate_prepared_message(message, *, projection, channel_id, expected_pid=None):
+def validate_prepared_message(message, *, projection, channel_id, expected_pid=None, legacy=False):
     from .bundle_execution import _bundle_projection_value, _validate_bundle_content, _BUNDLE2_CONTRACTS
     value = _bundle_projection_value(projection)
     _require((value['contract'] in _BUNDLE2_CONTRACTS or value['contract'] == semantic_owner_contract('Bundle2')) and type(channel_id) is str and (_CHANNEL.fullmatch(channel_id) is not None), 'ntfs.bundle2_projection_required')
-    _require(type(message) is dict and set(message) == {'bundle_prepared_version', 'context', 'channel_id', 'pid', 'stage_locator', 'root_mutex_state', 'stage_lease', 'native'} and (message['bundle_prepared_version'] == '1.0') and (canonical_bytes(message['context']) == canonical_bytes(value['context'])) and (message['channel_id'] == channel_id) and (type(message['pid']) is int) and (message['pid'] > 0) and (expected_pid is None or (type(expected_pid) is int and message['pid'] == expected_pid)) and (message['stage_locator'] == prepared_locator(projection)) and (message['root_mutex_state'] == 'held') and (message['stage_lease'] == 'retained'), 'ntfs.bundle_prepared_binding_mismatch')
+    _require(type(message) is dict and set(message) == {'bundle_prepared_version', 'context', 'channel_id', 'pid', 'stage_locator', 'root_mutex_state', 'stage_lease', 'native'} and (message['bundle_prepared_version'] == ('1.0' if legacy else '1.1')) and (canonical_bytes(message['context']) == canonical_bytes(value['context'])) and (message['channel_id'] == channel_id) and (type(message['pid']) is int) and (message['pid'] > 0) and (expected_pid is None or (type(expected_pid) is int and message['pid'] == expected_pid)) and (message['stage_locator'] == prepared_locator(projection)) and (message['root_mutex_state'] == 'held') and (message['stage_lease'] == 'retained'), 'ntfs.bundle_prepared_binding_mismatch')
     native = message['native']
     state = {'known': True, 'exists': True, 'digest': projection.content_digest, 'length': projection.content_length, 'head_token': None}
-    _validate_bundle_content(state, native, value['grant'], projection=projection)
+    _validate_bundle_content(state, native, value['grant'], projection=projection, legacy=legacy)
     raw = canonical_bytes(message)
     _require(len(raw) <= _LIMIT, 'ntfs.bundle_prepared_frame_limit')
     return parse_json_bytes(raw)
 
 
-def prepared_ack(message, prepared_digest, binding_digest):
+def prepared_ack(message, prepared_digest, binding_digest, *, legacy=False):
+    version = '1.0' if legacy else '1.1'
+    _require(type(message) is dict and message.get('bundle_prepared_version') == version,
+             'ntfs.bundle_prepared_binding_mismatch')
     _require(all(type(x) is str and _DIGEST.fullmatch(x) is not None
                  for x in (prepared_digest,binding_digest)), 'ntfs.bundle_prepared_digest_required')
-    return {'bundle_prepared_ack_version':'1.0','context':message['context'],
+    return {'bundle_prepared_ack_version':version,'context':message['context'],
         'channel_id':message['channel_id'],'prepared_message_digest':digest_bytes(canonical_bytes(message)),
         'prepared_stage_digest':prepared_digest,'preparation_binding_digest':binding_digest}
 
 
-def validate_prepared_ack(raw, *, message):
+def validate_prepared_ack(raw, *, message, legacy=False):
     _require(type(raw) is bytes and 0 < len(raw) <= _LIMIT, 'ntfs.bundle_prepared_frame_limit')
     ack = parse_json_bytes(raw,maximum_bytes=_LIMIT)
     _require(type(ack) is dict and set(ack) == {'bundle_prepared_ack_version','context','channel_id',
         'prepared_message_digest','prepared_stage_digest','preparation_binding_digest'}
         and canonical_bytes(ack) == raw, 'ntfs.bundle_prepared_ack_shape')
-    expected = prepared_ack(message,ack['prepared_stage_digest'],ack['preparation_binding_digest'])
+    expected = prepared_ack(message,ack['prepared_stage_digest'],ack['preparation_binding_digest'],legacy=legacy)
     _require(canonical_bytes(ack) == canonical_bytes(expected), 'ntfs.bundle_prepared_ack_binding_mismatch')
     return ack
 

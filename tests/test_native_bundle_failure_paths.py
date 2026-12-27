@@ -66,7 +66,7 @@ class BundleFailureOwnershipTests(unittest.TestCase):
             def identity(self, handle):
                 if stage is not None and handle.value == 21:
                     return NativeIdentity.parse(stage['native_identity'])
-                return NativeIdentity(7, ('0' * 30) + format(handle.value, '02x'))
+                return NativeIdentity(stage['stat_identity']['device'] if stage else 7, ('0' * 30) + format(handle.value, '02x'))
 
             def child(self, *args, **kwargs):
                 if before_failure:
@@ -159,6 +159,157 @@ class BundleFailureOwnershipTests(unittest.TestCase):
         self.assertEqual(evidence['primary_error']['code'],'injected.metadata_readback')
         self.assertEqual(evidence['handle_finalization'],'closed');self.assertEqual(io._handles,{})
         self.assertEqual(source.drained,1);self.assertFalse(evidence['worker_exit_established'])
+
+    def create_model(self, project, drift=None):
+        """Real creation, stream and tree verifier; model only the OS/pipe boundary."""
+        from .test_native_bundle_protocol import BundleWorkerInputTests, frames
+        from .test_native_bundle2_prepared import native_stage
+        from phase_tool.mutation.ntfs import bundle_effect
+        from phase_tool.mutation.ntfs.bundle_prepared import prepared_ack
+        value = worker._bundle_projection_value(project)
+        stage = native_stage(project)
+        io, boundaries = self.effect_boundaries(stage=stage)
+        model = BundleWorkerInputTests()
+        pipe, source = model.source(project, frames(project,1)+frames(project,2))
+        source.first_pass()
+        source.accept_go(model.go(source))
+        pipe.send_frame = lambda raw, deadline: pipe.rows.append(canonical_bytes(
+            prepared_ack(parse_json_bytes(raw), 'sha256:'+'8'*64, 'sha256:'+'9'*64)))
+        children = {}
+        create, identity = io.create_exclusive, io.identity
+        sample = -1
+
+        def add(parent, name, **kwargs):
+            child = create(parent, name, **kwargs)
+            children.setdefault(parent.value, {})[name] = child.value, child.directory
+            return child
+
+        def fid(number):
+            if number == 24 and sample == drift:
+                return NativeIdentity(stage['stat_identity']['device'], '00'*8+'ff'*8)
+            return identity(SimpleNamespace(value=number))
+
+        def child(parent, name, **kwargs):
+            if parent.value == 10:
+                raise PhaseError('ntfs.open_failed', details={'ntstatus':'0xc0000034'})
+            number, directory = children[parent.value][name]
+            return io._adopt(number, directory=directory)
+
+        def stat(handle, expected, directory):
+            self.assertEqual(directory,handle.directory)
+            self.assertEqual(io.identity(handle), expected)
+            return {'links':1, 'length':len(io.bodies[handle.value])}
+
+        def pair(handle, expected):
+            nonlocal sample
+            # Once before creation; then twice per verifier pass.
+            if children.get(handle.value):
+                sample += 1
+            return stage['stat_identity']
+
+        io.identity = lambda h: fid(h.value)
+        io.create_exclusive, io.child = add, child
+        io.directory_stat_identity, io.assert_object = pair, stat
+        io.entries = lambda h, limit: {name:{'file_id':fid(number).file_id,'directory':directory}
+            for name,(number,directory) in reversed(list(children[h.value].items()))}
+        io.info = lambda h: {'links':1}
+        io.read_chunks = lambda h, limit: [bytes(io.bodies[h.value])]
+        io.rename = Mock(return_value={'effect_state':'committed'})
+        boundaries['NativeScopedTarget'].assert_directory_name = lambda *args: None
+        with patch.multiple(bundle_effect, **boundaries):
+            receipt, physical = bundle_effect.execute_bundle_create(
+                SimpleNamespace(as_dict=lambda:value['grant']), value['effect'], source,
+                run_id=value['context']['run_id'], timestamp=value['timestamp'])
+        self.assertFalse(io._handles)
+        return receipt, physical, io.rename.call_count
+
+    def test_creation_binding_survives_rename_and_rejects_directory_only_drift(self):
+        from .test_native_bundle2_prepared import b2_projection, native_stage
+        for project in (projection(), b2_projection()):
+            receipt, physical, renames = self.create_model(project)
+            self.assertEqual(receipt['status'], 'applied_verified', physical['primary_error'])
+            self.assertEqual(renames, 1)
+            self.assertEqual(physical['directory_binding']['directory_bindings_digest'],
+                             native_stage(project)['directory_bindings_digest'])
+            for cut in (0, 2, 4):
+                with self.subTest(worker=physical['native_bundle_create_version'], cut=cut):
+                    receipt, failed, renames = self.create_model(project, cut)
+                    self.assertEqual(receipt['status'], 'indeterminate')
+                    self.assertFalse(receipt['after']['known'])
+                    self.assertEqual(failed['primary_error']['code'], 'ntfs.bundle_directory_binding_mismatch')
+                    self.assertEqual(renames, int(cut == 4))
+                    if 'prepared_checkpoint' in failed:
+                        self.assertEqual(failed['prepared_checkpoint']['ack'] is None, cut == 0)
+
+    def test_worker_parent_and_postcondition_generations(self):
+        import os
+        from copy import deepcopy
+        from .test_native_bundle2_prepared import b2_projection
+        from .test_native_bundle2_recovery import witness_parent
+        for project in (projection(), b2_projection()):
+            value = worker._bundle_projection_value(project)
+            grant, effect, context = value['grant'], value['effect'], value['context']
+            receipt, physical, _ = self.create_model(project)
+            physical['rename'].update(api='NtSetInformationFile', **{'class':10},
+                replace_if_exists=False, rename_flags=0, return_status='0x00000000',
+                io_status='0x00000000', source_identity=physical['stage_identity'], leaf='bundle')
+            physical['mutation_trace'] = dict(capture_complete=True, capture_errors=[],
+                                              unacknowledged_records_upper_bound=0)
+            observation = dict(bundle_observation_version='1.1', state=receipt['after'], grant=grant,
+                               locator='bundle', handles_finalized=True, native=deepcopy(physical['after']))
+            reply = witness_parent() | dict(parent_execution_version=context['worker_version'],
+                context=context, post_observation=observation, ingress_state='consumed',
+                completion=dict(worker_completion_version=context['worker_version'], context=context,
+                    pid=os.getpid(), effect_receipt=receipt, physical_evidence=physical,
+                    error=None, worker_exit_established=False))
+            reply['process_witness']['pid'] = os.getpid()
+            kwargs = dict(grant_data=grant, effect=effect, projection=project)
+
+            def verify(legacy=False):
+                checked = worker.validate_bundle_parent_completion(reply, context=context,
+                    grant_data=grant, effect=effect, legacy=legacy)
+                return worker.validate_bundle_parent_finalization(reply, checked, legacy=legacy, **kwargs)
+
+            self.assertEqual(verify(), observation)
+            if 'prepared_checkpoint' in physical:
+                checkpoint = physical['prepared_checkpoint']
+                ack = checkpoint.pop('ack')
+                checkpoint['ack'] = None
+                with self.assertRaises(PhaseError):
+                    verify()
+                checkpoint['ack'] = ack
+            origin = physical['directory_binding']
+            self.assertEqual(worker.bundle_postcondition(observation,origin=origin,**kwargs)[0], 'pass')
+            observation['native']['directory_bindings_digest'] = 'sha256:'+'f'*64
+            self.assertEqual(worker.bundle_postcondition(observation,origin=origin,**kwargs)[0], 'fail')
+            with self.assertRaisesRegex(PhaseError, 'worker_observer_mismatch'):
+                verify()
+            physical['after']['directory_bindings_digest'] = 'sha256:'+'f'*64
+            with self.assertRaisesRegex(PhaseError, 'directory_binding_mismatch'):
+                verify()
+            # Exact previous nested formats. No legacy fallback on live intake.
+            physical.pop('directory_binding')
+            with self.assertRaises(PhaseError):
+                verify()
+            physical['native_bundle_create_version'] = '1.1' if 'prepared_checkpoint' in physical else '1.0'
+            observation['bundle_observation_version'] = '1.0'
+            for native in (observation['native'], physical['after']):
+                for key in origin:
+                    del native[key]
+            if 'prepared_checkpoint' in physical:
+                checkpoint = physical['prepared_checkpoint']
+                message = checkpoint['message']
+                for key in origin:
+                    del message['native'][key]
+                message['bundle_prepared_version'] = '1.0'
+                checkpoint['ack']['prepared_message_digest'] = digest_bytes(canonical_bytes(message))
+                with self.assertRaises(PhaseError):
+                    verify(legacy=True)
+                checkpoint['ack']['bundle_prepared_ack_version'] = '1.0'
+            self.assertEqual(verify(legacy=True), observation)
+            with self.assertRaises(PhaseError):
+                verify()
+            self.assertEqual(worker.bundle_postcondition(observation,origin=None,**kwargs)[0], 'fail')
 
     def test_refused_prepared_ack_keeps_attempted_effect_in_actual_worker_terminal(self):
         from phase_tool.mutation.ntfs import bundle_effect, windows_pipe

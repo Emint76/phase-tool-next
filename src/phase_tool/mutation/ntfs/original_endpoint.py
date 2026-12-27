@@ -264,7 +264,9 @@ def native_original_query(launch,query):
             from .bundle_execution import _bundle_projection_value
             from ...canonical import digest_bytes
             checked=verify_original(binding,query['run_id'],intent['idempotency']['key'],digest)
-            value={'native_recovery_original_version':'1.0','projection':_bundle_projection_value(checked['projection']),
+            _require(checked['directory_binding'] is not None,'recovery.directory_binding_required')
+            value={'native_recovery_original_version':'1.1','directory_binding':checked['directory_binding'],
+                'projection':_bundle_projection_value(checked['projection']),
                 'prepared':checked['prepared'],'original_failure_digest':checked['files']['attachments/native-parent-failure.json'][0]}
         elif query['action']=='read_executing':
             parsed=binding.read(run_id=query['run_id'],intent_digest=digest)

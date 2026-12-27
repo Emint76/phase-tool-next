@@ -10,7 +10,7 @@ from ...canonical import canonical_bytes, digest_bytes, parse_json_bytes
 from ...paths import safe_relative_locator
 from ..bundle_create import stage_name
 from ..exclusive_create import _receipt, _unknown
-from .bundle_observation import verify_bundle_handle, _BundleHandlePins
+from .bundle_observation import verify_bundle_handle, _BundleHandlePins, directory_binding, require_binding
 from .file_create import _MutationTrace, NativeFileCreateOutcomeUnavailable
 from .mutating import NativeMutationIO
 from .native import _require
@@ -60,7 +60,7 @@ def execute_bundle_create(grant, effect, source, *, run_id, timestamp):
     lock=NativeRootMutex(io,grant)
     before,after=_unknown(),_unknown();before_native=after_native=None
     status='indeterminate';error=None;primary=None;errors=[];written=0
-    stage_id=None;stage_locator=None;rename=None;namespace_flushed=[]
+    binding=None;stage_id=None;stage_locator=None;rename=None;namespace_flushed=[]
     observed_before=False
     def invoke(method,*args,**kwargs):
         if source._qualification_exchange:source._check()
@@ -125,6 +125,8 @@ def execute_bundle_create(grant, effect, source, *, run_id, timestamp):
                                 directories[path]=invoke(io.create_exclusive,
                                     directories[parent],name,directory=True,
                                     expected_parent=io.identity(directories[parent]),_pins=children)
+                            # D0 is sampled only from creation HANDLEs under the child pins.
+                            binding=directory_binding({p:io.identity(h) for p,h in directories.items()})
                             for item in manifest['members']:
                                 parent,name=item['path'].rsplit('/',1) if '/'in item['path'] else ('',item['path'])
                                 directory=directories[parent]
@@ -149,8 +151,11 @@ def execute_bundle_create(grant, effect, source, *, run_id, timestamp):
                                 directory=directories[path]
                                 invoke(io.flush_namespace,directory,io.identity(directory))
                         # All member/child handles closed before directory rename.
-                        stage_native=verify_bundle_handle(io,stage,expected_identity=stage_id,
-                            expected_manifest=manifest_raw,run_id=run_id,plan_digest=plan_digest)
+                        def verified_stage():
+                            return require_binding(binding, verify_bundle_handle(io,stage,
+                                expected_identity=stage_id,expected_manifest=manifest_raw,
+                                run_id=run_id,plan_digest=plan_digest))
+                        stage_native=verified_stage()
                         scope.assert_bound();lock.assert_held()
                         if bundle2:
                             # The same Core must durably save/read BOTH existing
@@ -158,13 +163,17 @@ def execute_bundle_create(grant, effect, source, *, run_id, timestamp):
                             # Root mutex and stage DELETE HANDLE remain retained.
                             source.checkpoint_prepared(stage_native)
                             scope.assert_bound();lock.assert_held()
+                        # Repeat after ACK; this does not exclude races inside rename.
+                        _require(verified_stage()==stage_native,'ntfs.bundle_stage_changed')
+                        scope.assert_bound();lock.assert_held()
+                        source._check()
                         # Sole publication point; no copy/delete or replacement fallback.
                         rename=invoke(io.rename,stage,scope.parent,scope.name,
                             expected_source=stage_id,expected_parent=scope.parent_identity,replace=False)
                         invoke(io.flush_namespace,scope.parent,scope.parent_identity)
                         namespace_flushed.append('target_parent')
-                        after_native=verify_bundle_handle(io,stage,expected_identity=stage_id,
-                            expected_manifest=manifest_raw,run_id=run_id,plan_digest=plan_digest)
+                        after_native=verified_stage()
+                        _require(after_native==stage_native,'ntfs.bundle_stage_changed')
                         scope.assert_directory_name(stage,stage_id);lock.assert_held()
                         after={'known':True,'exists':True,'digest':after_native['manifest_digest'],
                             'length':after_native['manifest_length'],'head_token':None}
@@ -185,7 +194,7 @@ def execute_bundle_create(grant, effect, source, *, run_id, timestamp):
     if not closed:status='indeterminate';after=_unknown();after_native=None;error='ntfs.worker_finalization_unknown'
     primary_info=None if primary is None else _diagnostic(primary)
     if primary_info is not None:error=primary_info['code'] or 'ntfs.native_execution_failed'
-    physical={'native_bundle_create_version':'1.1' if bundle2 else '1.0','run_id':run_id,'effect_id':effect['effect_id'],
+    physical={'native_bundle_create_version':'1.3' if bundle2 else '1.2','directory_binding':binding,'run_id':run_id,'effect_id':effect['effect_id'],
         'grant':grant.as_dict(),'locator':locator,'before':before_native,'after':after_native,
         'stage_locator':stage_locator,'stage_identity':None if stage_id is None else stage_id.as_dict(),
         'rename':rename,'namespace_flushed':namespace_flushed,'mutation_trace':trace.snapshot(),

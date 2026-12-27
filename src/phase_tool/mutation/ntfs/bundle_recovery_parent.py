@@ -25,8 +25,9 @@ def execute_recovery(parent, value, common):
     recovered=launch._query_original('read_recovery',value['intent_digest'],
         _original_nonce=context['original_operation_nonce'])
     _require(type(recovered) is dict and set(recovered)=={'native_recovery_original_version',
-        'projection','prepared','original_failure_digest'}
-        and recovered['native_recovery_original_version']=='1.0'
+        'projection','prepared','original_failure_digest','directory_binding'}
+        and recovered['native_recovery_original_version']=='1.1'
+        and canonical_bytes(recovered['directory_binding'])==canonical_bytes(context['directory_binding'])
         and canonical_bytes(recovered['prepared'])==canonical_bytes(prepared),
         'recovery.preparation_mismatch')
     projection=_bundle_projection_from_value(recovered['projection'])
@@ -47,7 +48,7 @@ def execute_recovery(parent, value, common):
             'recovery_context':context}),deadline)
         ready_raw,_=pipe.receive_frame(deadline,maximum_bytes=512*1024)
         candidate=parse_json_bytes(ready_raw)
-        if type(candidate) is dict and candidate.get('native_recovery_completion_version')=='1.0':
+        if type(candidate) is dict and candidate.get('native_recovery_completion_version')=='1.1':
             raw=ready_raw;completion=candidate
             _require(candidate.get('context')==context and type(candidate.get('pid')) is int
                 and candidate['pid']==parent._worker.pid,'recovery.native_completion_mismatch')
@@ -59,7 +60,7 @@ def execute_recovery(parent, value, common):
         parent._pipe.send_frame(canonical_bytes(common|{'ok':True,'value':ready,'error':None}),deadline)
         go_raw,_=parent._pipe.receive_frame(deadline,maximum_bytes=16384)
         from ...canonical import digest_bytes
-        expected={'native_recovery_go_version':'1.0','context':context,
+        expected={'native_recovery_go_version':'1.1','context':context,
             'ready_digest':digest_bytes(ready_raw)}
         _require(go_raw==canonical_bytes(expected),'recovery.native_go_mismatch')
         parent._go_attempted=True  # Sticky before any GO byte may leave.
@@ -86,7 +87,7 @@ def execute_recovery(parent, value, common):
         if fact is not None and fact['worker_exit_established'] is True:
             try:launch.finalize_worker(parent._worker,pipe);parent._worker_finalized=True
             except BaseException as error:errors.append(error)
-    reply={'native_recovery_parent_version':'1.0','context':context,'completion':completion,
+    reply={'native_recovery_parent_version':'1.1','context':context,'completion':completion,
         'completion_wire':wire_record(raw),'process_witness':fact,'owner_finalization':{
             'worker_stdin':'closed' if parent._worker_finalized else 'unknown',
             'worker_stdout':'closed' if parent._worker_finalized else 'unknown',

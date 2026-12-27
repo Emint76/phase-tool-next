@@ -13,17 +13,19 @@ from ...paths import safe_relative_locator
 from .native import NativeIdentity, _require
 from .worker import _grant
 from .bundle_execution import _bundle_projection_value, _bundle_projection_from_value
-from .bundle_observation import verify_bundle_handle
+from .bundle_observation import verify_bundle_handle, require_binding
 from .bundle_recovery_capture import terminal_deadline_ns
 from .uncertainty import _diagnostic
 
 
-def recovery_context(value):
+def recovery_context(value, *, legacy=False):
     _require(type(value) is dict and set(value)=={'native_recovery_context_version','run_id',
         'intent_digest','effect_plan_digest','installation_digest','operation_nonce','channel_id',
-        'original_operation_nonce','preparation_digest','mode'}
-        and value['native_recovery_context_version']=='1.0'
+        'original_operation_nonce','preparation_digest','mode'} | (set() if legacy else {'directory_binding'})
+        and value['native_recovery_context_version']==('1.0' if legacy else '1.1')
         and value['mode'] in {'observe','commit_prepared'}, 'recovery.native_context_mismatch')
+    if not legacy:
+        require_binding(value['directory_binding'],value['directory_binding'])
     import re
     for key in ('intent_digest','effect_plan_digest','installation_digest','preparation_digest'):
         _require(type(value[key]) is str and re.fullmatch(r'sha256:[0-9a-f]{64}',value[key]) is not None,
@@ -36,10 +38,10 @@ def recovery_context(value):
     return value
 
 
-def validate_recovery_ready(value, *, context, projection, prepared, expected_pid):
+def validate_recovery_ready(value, *, context, projection, prepared, expected_pid, legacy=False):
     from .bundle_prepared import prepared_locator
     from .bundle_execution import _validate_bundle_content
-    recovery_context(context)
+    recovery_context(context,legacy=legacy)
     projected=_bundle_projection_value(projection)
     expected=projected['context']
     _require(all(context[key]==expected[key]for key in ('run_id','intent_digest','effect_plan_digest','installation_digest'))
@@ -48,14 +50,16 @@ def validate_recovery_ready(value, *, context, projection, prepared, expected_pi
         and context['mode']=='commit_prepared','recovery.native_context_mismatch')
     _require(type(value) is dict and set(value)=={'native_recovery_ready_version','context','pid',
         'selected','native','mutex_state','stage_lease'}
-        and value['native_recovery_ready_version']=='1.0'
+        and value['native_recovery_ready_version']==('1.0' if legacy else '1.1')
         and canonical_bytes(value['context'])==canonical_bytes(context)
         and type(expected_pid) is int and type(value['pid']) is int and value['pid']==expected_pid>0
         and value['selected'] in {'stage','target'} and value['mutex_state']=='held'
         and value['stage_lease']=='retained', 'recovery.native_ready_mismatch')
     native=value['native']
     _validate_bundle_content({'known':True,'exists':True,'digest':projection.content_digest,
-        'length':projection.content_length,'head_token':None},native,projected['grant'],projection=projection)
+        'length':projection.content_length,'head_token':None},native,projected['grant'],projection=projection,legacy=legacy)
+    if not legacy:
+        require_binding(context['directory_binding'],native)
     _require(native['stat_identity']=={'device':prepared['device'],'inode':prepared['inode']}
         and prepared['stage_locator']==prepared_locator(projection)
         and digest_bytes(canonical_bytes(prepared))==context['preparation_digest']
@@ -115,7 +119,7 @@ def execute_remaining(projection, prepared, context, *, authorize):
                         with io.observe_committed_name(scope.parent,handle,stage.split('/')[-1],
                                 expected_source=identity,expected_parent=scope.parent_identity):
                             pass
-                    ready={'native_recovery_ready_version':'1.0','context':context,'pid':os.getpid(),
+                    ready={'native_recovery_ready_version':'1.1','context':context,'pid':os.getpid(),
                         'selected':selected,'native':native,'mutex_state':'held','stage_lease':'retained'}
                     validate_recovery_ready(ready,context=context,projection=projection,prepared=prepared,
                         expected_pid=os.getpid())
@@ -125,9 +129,11 @@ def execute_remaining(projection, prepared, context, *, authorize):
                     effect_deadline=authorize(ready)
                     _require(type(effect_deadline) is int,'ntfs.bundle_owned_deadline_required')
                     scope.assert_bound();lock.assert_held()
-                    verify_bundle_handle(io,handle,expected_identity=identity,
+                    before_commit=verify_bundle_handle(io,handle,expected_identity=identity,
                         expected_manifest=projection.manifest_bytes,run_id=context['run_id'],
                         plan_digest=context['effect_plan_digest'])
+                    require_binding(context['directory_binding'],before_commit)
+                    _require(before_commit==native,'recovery.preparation_mismatch')
                     if selected=='stage':
                         _require(time.perf_counter_ns()<effect_deadline,'ntfs.bundle_owned_deadline_required')
                         attempted=True  # BEFORE the only native rename call.
@@ -138,10 +144,13 @@ def execute_remaining(projection, prepared, context, *, authorize):
                     call(io.flush_namespace,scope.parent,scope.parent_identity)
                     flushed.append('target_parent')
                     # Existing target finalization never repeats its rename.
-                    after=verify_bundle_handle(io,handle,expected_identity=identity,
+                    final=verify_bundle_handle(io,handle,expected_identity=identity,
                         expected_manifest=projection.manifest_bytes,run_id=context['run_id'],
                         plan_digest=context['effect_plan_digest'])
+                    require_binding(context['directory_binding'],final)
+                    _require(final==native,'recovery.preparation_mismatch')
                     scope.assert_directory_name(handle,identity);lock.assert_held()
+                    after=final
     except BaseException as error:primary=error
     finally:
         try:trace.collect(io)
@@ -150,7 +159,7 @@ def execute_remaining(projection, prepared, context, *, authorize):
         except BaseException as error:errors.append(error)
     closed=(not io._handles and not getattr(io,'_bundle_stat_ownership_unknown',False)
         and lock.state=='closed' and io.mutation_state=='sealed' and not errors)
-    return {'native_recovery_completion_version':'1.0','context':context,'pid':os.getpid(),
+    return {'native_recovery_completion_version':'1.1','context':context,'pid':os.getpid(),
         'ready':ready,'after':after,'mutation_attempted':attempted,'rename':rename,'parent_identity':parent_identity,
         'namespace_flushed':flushed,'mutation_trace':trace.snapshot(),'mutex_events':lock.events,
         'mutex_state':lock.state,'mutation_session_state':io.mutation_state,
@@ -176,7 +185,7 @@ def run_recovery_worker(launch, initial, pipe, deadline):
         _require(time.perf_counter_ns()<deadline,'ntfs.bundle_owned_deadline_required')
         pipe.send_frame(canonical_bytes(ready),deadline)
         raw,_=pipe.receive_frame(deadline,maximum_bytes=16384)
-        expected={'native_recovery_go_version':'1.0','context':context,
+        expected={'native_recovery_go_version':'1.1','context':context,
             'ready_digest':digest_bytes(canonical_bytes(ready))}
         _require(raw==canonical_bytes(expected),'recovery.native_go_mismatch')
         _require(time.perf_counter_ns()<deadline,'ntfs.bundle_owned_deadline_required')

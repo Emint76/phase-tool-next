@@ -143,6 +143,9 @@ def inspect_recovered_native(authority, *, evidence_root, run_id, _native_instal
     projected = _bundle_projection_value(original['projection'])
     observation = authority.observe(run_id=run_id, root_binding='phase_result_root', locator=projected['effect']['target']['relative_locator'], expected_identity=previous['native_identity'])
     current = validate_bundle_observation(observation, projected['grant'], projected['effect']['target']['relative_locator'], projection=original['projection'])
+    if original['directory_binding'] is not None:
+        from .bundle_observation import require_binding
+        require_binding(original['directory_binding'],current['native'])
     _require(current['native']['native_identity'] == previous['native_identity'] and current['native']['stat_identity'] == previous['stat_identity'], 'recovery.preparation_mismatch')
     receipt = original['original_receipt']
     return {'run_id': run_id, 'terminal_status': None if receipt is None else receipt['terminal_status'], 'execution_disposition': None if receipt is None else receipt['execution_disposition'], 'mutation_attempted': None if receipt is None else receipt['mutation_attempted'], 'intent_digest': profile_digest('intent', intent), 'effect_plan_digest': intent['effect_plan_digest'], 'receipt_digest': None if receipt is None else profile_digest('receipt', receipt), 'receipt_present': receipt is not None, 'target_verified': True, 'native_recovery': {'native_bundle_recovery_proof_version': '1.0', 'operation': proof['operation'], 'proof_digest': digest_bytes(canonical_bytes(proof)), 'original_receipt_preserved': True}}

@@ -33,7 +33,11 @@ def native_stage(project):
         'owner':{'owner_version':'1.0','run_id':value['context']['run_id'],
             'plan_digest':value['context']['effect_plan_digest'],'device':serial,'inode':inode},
         'stat_identity':{'device':serial,'inode':inode},'member_count':5,'total_length':10,
-        'member_observations_digest':'sha256:'+'7'*64}
+        'member_observations_digest':'sha256:'+'7'*64,
+        'directory_count':1,'directory_bindings_digest':digest_bytes(
+            b'Phase.NTFS.BundleDirectoryBindings.v1\0'+canonical_bytes({'path':'nested',
+            'parent_identity':{'volume_serial':serial,'file_id':identifier},
+            'native_identity':{'volume_serial':serial,'file_id':'0'*30+'18'}})+b'\n')}
 
 
 class Bundle2PreparedTests(unittest.TestCase):
@@ -50,6 +54,38 @@ class Bundle2PreparedTests(unittest.TestCase):
         bad=deepcopy(message);bad['context']['operation_nonce']='b'*32
         with self.assertRaises(PhaseError):
             validate_prepared_message(bad,projection=project,channel_id=CHANNEL,expected_pid=123)
+
+    def test_ordered_full128_edges_include_each_parent(self):
+        from phase_tool.mutation.ntfs.bundle_observation import directory_binding
+        from phase_tool.mutation.ntfs.native import NativeIdentity
+        root, middle, leaf = [NativeIdentity(7, '00'*8 + digit*16) for digit in '123']
+        tree = {'':root, 'x':middle, 'x/y':leaf}
+        expected = digest_bytes(b'Phase.NTFS.BundleDirectoryBindings.v1\0'
+            + canonical_bytes(dict(path='x',parent_identity=root.as_dict(),native_identity=middle.as_dict())) + b'\n'
+            + canonical_bytes(dict(path='x/y',parent_identity=middle.as_dict(),native_identity=leaf.as_dict())) + b'\n')
+        self.assertEqual(directory_binding(dict(reversed(list(tree.items())))),
+                         {'directory_count':2, 'directory_bindings_digest':expected})
+        for path in tree:
+            changed = tree | {path:NativeIdentity(7, '00'*8+'ff'*8)}
+            self.assertNotEqual(directory_binding(changed)['directory_bindings_digest'], expected)
+        self.assertEqual(directory_binding({'':root}), {'directory_count':0,
+            'directory_bindings_digest':digest_bytes(b'Phase.NTFS.BundleDirectoryBindings.v1\0')})
+
+    def test_prepared_requires_current_directory_binding(self):
+        project = b2_projection()
+        message = prepared_message(project, CHANNEL, 123, native_stage(project))
+        self.assertEqual(message['bundle_prepared_version'], '1.1')
+        ack = prepared_ack(message, 'sha256:'+'8'*64, 'sha256:'+'9'*64)
+        self.assertEqual(ack['bundle_prepared_ack_version'], '1.1')
+        for key, value in [('directory_count', True), ('directory_count', 0),
+                           ('directory_bindings_digest', None), ('directory_bindings_digest', 'bad')]:
+            changed = deepcopy(message)
+            changed['native'][key] = value
+            with self.assertRaises(PhaseError):
+                validate_prepared_message(changed, projection=project, channel_id=CHANNEL)
+        message['native']['directory_bindings_digest'] = 'sha256:'+'f'*64
+        with self.assertRaises(PhaseError):
+            validate_prepared_ack(canonical_bytes(ack), message=message)
 
     def test_ack_cannot_be_reused_for_another_prepared_object(self):
         project=b2_projection();message=prepared_message(project,CHANNEL,123,native_stage(project))
@@ -112,7 +148,7 @@ class Bundle2PreparedTests(unittest.TestCase):
         from phase_tool.inspection import _verify_native_bundle_projection
         project=b2_projection();value=worker._bundle_projection_value(project)
         native=native_stage(project)
-        observation={'bundle_observation_version':'1.0','state':{'known':True,'exists':True,
+        observation={'bundle_observation_version':'1.1','state':{'known':True,'exists':True,
             'digest':project.content_digest,'length':project.content_length,'head_token':None},
             'native':native,'grant':value['grant'],'locator':'bundle','handles_finalized':True}
         authority=SimpleNamespace(read_binding=SimpleNamespace(read=Mock(return_value=project)),

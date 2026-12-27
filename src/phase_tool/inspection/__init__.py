@@ -91,7 +91,7 @@ def _native_bundle_original_projection(authority, origin, contract, *, _verified
     authority._usable()
     authority.require_contract(contract)
     _require(type(origin) is dict and set(origin)=={
-        'run_id','intent_digest','effect_plan_digest','native_identity'},
+        'run_id','intent_digest','effect_plan_digest','native_identity','directory_binding'},
         'inspection.native_bundle_original_required')
     validate_run_id(origin['run_id'])
     identity=NativeIdentity.parse(origin['native_identity'])
@@ -942,6 +942,15 @@ def inspect_run(
                         raise PhaseError('inspection.native_identity_mismatch')
                     if current_identity != expected_identity:
                         raise _ObservedNativeIdentityMismatch()
+                    from ..mutation.ntfs.bundle_observation import require_binding
+                    if bundle_prior is None:
+                        creation=native_proof['proof']['physical']['parent_response']['completion']['physical_evidence']
+                        from ..mutation.ntfs.bundle_execution import historical_bundle
+                        directory_binding=None if historical_bundle(creation) else creation['directory_binding']
+                    else:
+                        directory_binding=bundle_native_origin['directory_binding']
+                    if directory_binding is not None:
+                        require_binding(directory_binding,observation['native'])
                     parsed_bundle=_verify_native_bundle_projection(contract,receipt,run_id,_native_authority,
                         observation,canonical_result['locator'],_original_projection=bundle_original_projection,
                         _original_binding=original_binding)
@@ -951,7 +960,7 @@ def inspect_run(
                         bundle_manifest_bytes=parsed_bundle.manifest_bytes
                         if bundle_prior is None:
                             context=parse_json_bytes(parsed_bundle.context_bytes)
-                            bundle_native_origin={'run_id':run_id,'intent_digest':context['intent_digest'],
+                            bundle_native_origin={'directory_binding':directory_binding,'run_id':run_id,'intent_digest':context['intent_digest'],
                                 'effect_plan_digest':context['effect_plan_digest'],
                                 'native_identity':observation['native']['native_identity']}
                 streamed_state = observation['state']

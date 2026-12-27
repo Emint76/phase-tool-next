@@ -16,6 +16,7 @@ import threading
 from ...canonical import canonical_bytes,digest_bytes,parse_json_bytes,profile_digest
 from ...errors import PhaseError
 from .native import _require
+from .bundle_observation import require_binding
 from .bundle_recovery_original import (select_original,verify_original,verify_quiescence,
     verify_trace,verify_physical_closed,native_inventory,_wire)
 from .bundle_recovery_worker import recovery_context,validate_recovery_ready
@@ -35,6 +36,9 @@ class _NativeCommitCheckpoint:
             'recovery.continuation_consumed')
         self._attempted=True
         _require(self.context['mode']=='commit_prepared','recovery.closed_commit_role_required')
+        _require(self.original['directory_binding'] is not None
+            and self.context['directory_binding']==self.original['directory_binding'],
+            'recovery.directory_binding_required')
         validate_recovery_ready(ready,context=self.context,projection=self.original['projection'],
             prepared=self.prepared,expected_pid=ready['pid'])
         intent=self.original['intent'];effect=self.original['plan']['effects'][0]
@@ -48,15 +52,20 @@ class _NativeCommitCheckpoint:
         path,_digest=_write_native_recovery_canonical(self.store,'commit-intent.json',self.continued)
         from ...recovery import read_record
         _require(read_record(path)==self.continued,'recovery.continuation_conflict')
-        return {'native_recovery_go_version':'1.0','context':self.context,
+        return {'native_recovery_go_version':'1.1','context':self.context,
             'ready_digest':digest_bytes(canonical_bytes(ready))}
 
 
 def verify_completion(parent,original,context):
     from .bundle_execution import _validate_bundle_content,_bundle_projection_value
+    legacy=original['directory_binding'] is None
+    version='1.0' if legacy else '1.1'
+    recovery_context(context,legacy=legacy)
+    if not legacy:
+        _require(context['directory_binding']==original['directory_binding'],'recovery.preparation_mismatch')
     _require(type(parent) is dict and set(parent)=={'native_recovery_parent_version','context',
         'completion','completion_wire','process_witness','owner_finalization','operation_primary','go_attempted'}
-        and parent['native_recovery_parent_version']=='1.0' and parent['context']==context
+        and parent['native_recovery_parent_version']==version and canonical_bytes(parent['context'])==canonical_bytes(context)
         and parent['operation_primary'] is None and parent['go_attempted'] is True,
         'recovery.native_parent_incomplete')
     completion=parent['completion'];raw=_wire(parent['completion_wire'])
@@ -64,14 +73,14 @@ def verify_completion(parent,original,context):
         'pid','ready','after','mutation_attempted','rename','parent_identity','namespace_flushed','mutation_trace',
         'mutex_events','mutex_state','mutation_session_state','remaining_handle_count',
         'unproven_handle_ownership','handle_finalization','primary_error','finalization_errors'}
-        and canonical_bytes(completion)==raw and completion['native_recovery_completion_version']=='1.0'
-        and completion['context']==context and type(completion['pid']) is int,
+        and canonical_bytes(completion)==raw and completion['native_recovery_completion_version']==version
+        and canonical_bytes(completion['context'])==canonical_bytes(context) and type(completion['pid']) is int,
         'recovery.native_completion_mismatch')
     verify_quiescence(parent,completion);verify_physical_closed(completion)
     _require(completion['primary_error'] is None,'recovery.native_effect_failed')
     projection=original['projection'];value=_bundle_projection_value(projection)
     ready=validate_recovery_ready(completion['ready'],context=context,projection=projection,
-        prepared=original['prepared'],expected_pid=completion['pid'])
+        prepared=original['prepared'],expected_pid=completion['pid'],legacy=legacy)
     trace=verify_trace(completion)
     renames=[row for row in trace if row.get('api')=='NtSetInformationFile']
     if ready['selected']=='stage':
@@ -96,7 +105,10 @@ def verify_completion(parent,original,context):
         'recovery.native_flush_unproven')
     after=completion['after']
     _validate_bundle_content({'known':True,'exists':True,'digest':projection.content_digest,
-        'length':projection.content_length,'head_token':None},after,value['grant'],projection=projection)
+        'length':projection.content_length,'head_token':None},after,value['grant'],projection=projection,legacy=legacy)
+    if not legacy:
+        require_binding(original['directory_binding'],after)
+        _require(after==ready['native'],'recovery.preparation_mismatch')
     _require(after['native_identity']==ready['native']['native_identity']
         and after['stat_identity']=={'device':original['prepared']['device'],'inode':original['prepared']['inode']},
         'recovery.preparation_mismatch')
@@ -131,13 +143,14 @@ def verify_saved_recovery(binding,original):
     Draft202012Validator(schema,registry=binding.registry.schema_registry()).validate(proof)
     original_files={n:list(v)for n,v in original['files'].items() if not n.startswith('recovery/')}
     _require(proof['original_files']==original_files,'recovery.original_changed')
+    legacy=original['directory_binding'] is None
     if proof['operation']=='commit_prepared':
-        context=recovery_context(proof['recovery_context'])
+        context=recovery_context(proof['recovery_context'],legacy=legacy)
         verified=verify_completion(proof['parent_response'],original,context)
         from .bundle_execution import _bundle_projection_value,validate_bundle_observation
         projected=_bundle_projection_value(original['projection'])
         observed=validate_bundle_observation(proof['observation'],projected['grant'],
-            projected['effect']['target']['relative_locator'],projection=original['projection'])
+            projected['effect']['target']['relative_locator'],projection=original['projection'],legacy=legacy)
         _require(canonical_bytes(observed['native'])==canonical_bytes(verified),'recovery.worker_observer_mismatch')
         _require(read_record(directory/'commit-intent.json')==_expected_continuation(original),
             'recovery.continuation_conflict')
@@ -151,11 +164,13 @@ def verify_saved_recovery(binding,original):
         from .bundle_execution import validate_bundle_observation,_bundle_projection_value
         value=_bundle_projection_value(original['projection'])
         observed=validate_bundle_observation(proof['observation'],value['grant'],
-            value['effect']['target']['relative_locator'],projection=original['projection'])
+            value['effect']['target']['relative_locator'],projection=original['projection'],legacy=legacy)
         verified=observed['native']
         _require(proof['parent_response'] is None and proof['recovery_context'] is None,
             'recovery.native_proof_mismatch')
     else:raise PhaseError('recovery.native_proof_mismatch')
+    if not legacy:
+        require_binding(original['directory_binding'],verified)
     _require(verified['stat_identity']=={'device':original['prepared']['device'],
         'inode':original['prepared']['inode']},'recovery.preparation_mismatch')
     return proof,verified
@@ -244,6 +259,7 @@ def recover_native(application, authority, *, evidence_root, run_id, target_root
         _require(type(installed) is _NativeFileCreateInstallation and installed.authority is authority and (installed.read_binding is binding), 'recovery.closed_native_role_required')
         with _guard_native_original_intents(binding, history_bindings=installed.history_bindings, _recovery_selection=selection):
             original = selection.check(Path(evidence_root) / '.phase/runs' / run_id)
+            _require(original['directory_binding'] is not None, 'recovery.directory_binding_required')
             intent = original['intent']
             value = _bundle_projection_value(original['projection'])
             result.intent_digest = expected_intent_digest
@@ -262,11 +278,12 @@ def recover_native(application, authority, *, evidence_root, run_id, target_root
                 observation = authority.observe(run_id=run_id, root_binding='phase_result_root', locator=value['effect']['target']['relative_locator'], expected_identity=original['parent']['completion']['physical_evidence']['stage_identity'])
                 from .bundle_execution import validate_bundle_observation
                 observed = validate_bundle_observation(observation, value['grant'], value['effect']['target']['relative_locator'], projection=original['projection'])
-                after = observed['native']
+                after = require_binding(original['directory_binding'],observed['native'])
                 _require(after['stat_identity'] == {'device': original['prepared']['device'], 'inode': original['prepared']['inode']}, 'recovery.preparation_mismatch')
                 result.recovery_mutation_attempted = False
             else:
-                context = {'native_recovery_context_version': '1.0', 'run_id': run_id, 'intent_digest': expected_intent_digest, 'effect_plan_digest': intent['effect_plan_digest'], 'installation_digest': binding.manifest_digest, 'operation_nonce': authority._operation_nonce, 'channel_id': authority.channel.channel_id, 'original_operation_nonce': value['context']['operation_nonce'], 'preparation_digest': digest_bytes(canonical_bytes(original['prepared'])), 'mode': 'commit_prepared'}
+                context = {'native_recovery_context_version': '1.1',
+                           'directory_binding': dict(original['directory_binding']), 'run_id': run_id, 'intent_digest': expected_intent_digest, 'effect_plan_digest': intent['effect_plan_digest'], 'installation_digest': binding.manifest_digest, 'operation_nonce': authority._operation_nonce, 'channel_id': authority.channel.channel_id, 'original_operation_nonce': value['context']['operation_nonce'], 'preparation_digest': digest_bytes(canonical_bytes(original['prepared'])), 'mode': 'commit_prepared'}
                 checkpoint = _NativeCommitCheckpoint(store, binding, original, context)
                 result.recovery_mutation_attempted = None
                 result.recovery_effect_state = 'unknown'

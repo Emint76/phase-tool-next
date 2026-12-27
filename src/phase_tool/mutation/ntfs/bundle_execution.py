@@ -15,6 +15,7 @@ from ...canonical import canonical_bytes, digest_bytes, parse_json_bytes
 from ...errors import PhaseError
 from ...paths import safe_relative_locator
 from .handoff import _BundleControlProjection
+from .bundle_observation import require_binding
 from .native import NativeIdentity, _leaf, _require
 from .worker import _grant, _worker_context
 from .bundle_stream import _BundleTwoPassReceiver, _bundle_header, _bundle_token
@@ -270,18 +271,18 @@ def run_bundle_worker(pipe,projection,channel_id,*,_transfer_deadline_ns,_binary
         raise failure from (transport_error if transport_error is not None else close_error)
 
 
-def validate_bundle_observation(raw,grant_data,locator,*,projection=None):
+def validate_bundle_observation(raw,grant_data,locator,*,projection=None,legacy=False):
     grant=_grant(grant_data);locator=safe_relative_locator(locator)
     _require(type(raw) is dict and set(raw)=={'bundle_observation_version','state','native',
-        'grant','locator','handles_finalized'} and raw['bundle_observation_version']=='1.0'
+        'grant','locator','handles_finalized'} and raw['bundle_observation_version']==('1.0' if legacy else '1.1')
         and canonical_bytes(raw['grant'])==canonical_bytes(grant_data)
         and raw['locator']==locator and raw['handles_finalized'] is True,'ntfs.bundle_observer_binding_mismatch')
     state,native=raw['state'],raw['native']
-    _validate_bundle_content(state,native,grant_data,projection=projection)
+    _validate_bundle_content(state,native,grant_data,projection=projection,legacy=legacy)
     return parse_json_bytes(canonical_bytes(raw))
 
 
-def _validate_bundle_content(state,native,grant_data,*,projection=None):
+def _validate_bundle_content(state,native,grant_data,*,projection=None,legacy=False):
     """Shared byte/identity checks without claiming any handle was closed.
 
     Prepared B2 stages retain their real stage lease while Core checkpoints.
@@ -297,7 +298,10 @@ def _validate_bundle_content(state,native,grant_data,*,projection=None):
             and state['length'] is None,'ntfs.bundle_observer_response_shape')
     else:
         _require(set(native)=={'exists','native_identity','manifest_digest','manifest_length','owner',
-            'stat_identity','member_count','total_length','member_observations_digest'},'ntfs.bundle_observer_response_shape')
+            'stat_identity','member_count','total_length','member_observations_digest'}
+            | (set() if legacy else {'directory_count','directory_bindings_digest'}),'ntfs.bundle_observer_response_shape')
+        if not legacy:
+            require_binding({k:native[k] for k in ('directory_count','directory_bindings_digest')}, native)
         identity=NativeIdentity.parse(native['native_identity'])
         _require(identity.volume_serial==grant.root_identity.volume_serial
             and type(state['length']) is int and 0<state['length']<=1024**2
@@ -323,6 +327,9 @@ def _validate_bundle_content(state,native,grant_data,*,projection=None):
         validate_run_id(owner['run_id'])
         if projection is not None:
             value=_bundle_projection_value(projection);manifest=parse_manifest(projection.manifest_bytes)
+            if not legacy:
+                paths = {part for item in manifest['members'] for part in _parents(item['path'])}
+                _require(native['directory_count']==len(paths), 'ntfs.bundle_directory_binding_mismatch')
             _require(state['digest']==projection.content_digest and state['length']==projection.content_length
                 and owner['run_id']==value['context']['run_id']
                 and owner['plan_digest']==value['context']['effect_plan_digest']
@@ -330,7 +337,20 @@ def _validate_bundle_content(state,native,grant_data,*,projection=None):
                 and native['total_length']==manifest['total_length'],'ntfs.bundle_result_binding_mismatch')
 
 
-def validate_bundle_worker_completion(raw,*,context,grant_data,effect,expected_pid):
+def _parents(path):
+    while '/' in path:
+        path = path.rpartition('/')[0]
+        yield path
+
+
+def historical_bundle(physical):
+    # Only for replay of saved evidence; live entry points never negotiate down.
+    _require(type(physical) is dict and physical.get('native_bundle_create_version')
+             in ('1.0','1.1','1.2','1.3'), 'ntfs.worker_physical_binding_mismatch')
+    return physical['native_bundle_create_version'] in ('1.0','1.1')
+
+
+def validate_bundle_worker_completion(raw,*,context,grant_data,effect,expected_pid,legacy=False):
     from .worker import _frame
     binding=_bundle_context(context);grant=_grant(grant_data)
     _require(type(expected_pid) is int and expected_pid>0,'ntfs.worker_pid_required')
@@ -345,11 +365,41 @@ def validate_bundle_worker_completion(raw,*,context,grant_data,effect,expected_p
             and receipt.get('effect_id')==effect['effect_id'] and receipt.get('kind')=='exclusive_create',
             'ntfs.worker_receipt_binding_mismatch')
     if physical is not None:
-        _require(type(physical) is dict and physical.get('native_bundle_create_version')==('1.1' if binding['worker_version']=='1.5' else '1.0')
+        b2 = binding['worker_version']=='1.5'
+        version = ('1.1' if b2 else '1.0') if legacy else ('1.3' if b2 else '1.2')
+        _require(type(physical) is dict and physical.get('native_bundle_create_version')==version
+            and ('directory_binding' in physical) == (not legacy)
             and physical.get('run_id')==binding['run_id'] and physical.get('effect_id')==effect['effect_id']
             and canonical_bytes(physical.get('grant'))==canonical_bytes(grant.as_dict())
             and physical.get('locator')==effect['target']['relative_locator']
             and physical.get('worker_exit_established') is False,'ntfs.worker_physical_binding_mismatch')
+        if legacy:
+            for sample in (physical.get('before'),physical.get('after')):
+                _require(not isinstance(sample,dict) or not {'directory_count','directory_bindings_digest'} & sample.keys(),
+                         'ntfs.worker_physical_binding_mismatch')
+        else:
+            origin = physical['directory_binding']
+            if origin is not None:
+                require_binding(origin, origin)
+            success = receipt is not None and receipt.get('status')=='applied_verified'
+            if success:
+                require_binding(origin, physical.get('after'))
+                _require(physical['after'].get('native_identity')==physical.get('stage_identity'),
+                         'ntfs.worker_physical_binding_mismatch')
+            if b2:
+                checkpoint = physical.get('prepared_checkpoint')
+                _require(type(checkpoint) is dict and set(checkpoint)=={'message','ack'},
+                         'ntfs.bundle_prepared_binding_mismatch')
+                message = checkpoint['message']
+                _require(not success or (message is not None and checkpoint['ack'] is not None),
+                         'ntfs.bundle_prepared_binding_mismatch')
+                if message is not None:
+                    _require(type(message) is dict and message.get('bundle_prepared_version')=='1.1',
+                             'ntfs.bundle_prepared_binding_mismatch')
+                    require_binding(origin, message.get('native'))
+                if checkpoint['ack'] is not None:
+                    from .bundle_prepared import validate_prepared_ack
+                    validate_prepared_ack(canonical_bytes(checkpoint['ack']),message=message)
     if error is None:_require(receipt is not None and physical is not None,'ntfs.worker_completion_incomplete')
     else:
         _require(type(error) is dict and set(error)=={'type','code','message','details'}
@@ -359,7 +409,7 @@ def validate_bundle_worker_completion(raw,*,context,grant_data,effect,expected_p
     return value
 
 
-def validate_bundle_parent_completion(reply,*,context,grant_data,effect):
+def validate_bundle_parent_completion(reply,*,context,grant_data,effect,legacy=False):
     _bundle_context(context)
     _require(type(reply) is dict and set(reply)=={'parent_execution_version','context','completion',
         'process_witness','owner_finalization','post_observation','ingress_state'}
@@ -368,7 +418,7 @@ def validate_bundle_parent_completion(reply,*,context,grant_data,effect):
     completion=reply['completion']
     _require(type(completion) is dict and type(completion.get('pid')) is int,'ntfs.worker_completion_binding_mismatch')
     checked=validate_bundle_worker_completion(canonical_bytes(completion),context=context,
-        grant_data=grant_data,effect=effect,expected_pid=completion['pid'])
+        grant_data=grant_data,effect=effect,expected_pid=completion['pid'],legacy=legacy)
     if checked['error'] is not None:raise PhaseError('ntfs.effect_outcome_unavailable',details={'worker_error':checked['error']})
     _require(checked['effect_receipt'].get('attempted') is True
         and checked['effect_receipt'].get('started_at')==checked['effect_receipt'].get('finished_at'),
@@ -376,7 +426,7 @@ def validate_bundle_parent_completion(reply,*,context,grant_data,effect):
     return checked
 
 
-def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projection,expected_channel_id=None):
+def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projection,expected_channel_id=None,legacy=False):
     _bundle_projection_value(projection)
     witness=reply['process_witness']
     _require(type(witness) is dict and witness.get('process_witness_version')=='1.0'
@@ -386,10 +436,11 @@ def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projec
         and type(witness.get('exit_code')) is int and witness['exit_code']==0,'ntfs.worker_exit_not_established')
     _require(reply['owner_finalization']=={'worker_stdin':'closed','worker_stdout':'closed','worker_stderr':'closed',
         'creation_handle':'closed','errors':[]},'ntfs.worker_finalization_unknown')
+    version='1.0' if legacy else '1.1'
     physical,receipt=checked['physical_evidence'],checked['effect_receipt']
     success=receipt['status']=='applied_verified'
     observed=validate_bundle_observation(reply['post_observation'],grant_data,
-        effect['target']['relative_locator'],projection=projection if success else None)
+        effect['target']['relative_locator'],projection=projection if success else None,legacy=legacy)
     _require(physical['handle_finalization']=='closed' and type(physical['remaining_handle_count']) is int
         and physical['remaining_handle_count']==0 and physical['unproven_handle_ownership'] is False
         and physical['mutex_state']=='closed' and physical['mutation_session_state']=='sealed'
@@ -412,9 +463,9 @@ def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projec
         and canonical_bytes(stream['summary'])==canonical_bytes({'accepted_manifest_digest':projection.content_digest,
             'accepted_members':len(manifest['members']),'accepted_payload_length':manifest['total_length']}),
         'ntfs.bundle_end_mismatch')
-    worker_after=validate_bundle_observation({'bundle_observation_version':'1.0','state':receipt['after'],
+    worker_after=validate_bundle_observation({'bundle_observation_version':version,'state':receipt['after'],
         'native':physical['after'],'grant':grant_data,'locator':physical['locator'],'handles_finalized':True},
-        grant_data,effect['target']['relative_locator'],projection=projection if success else None)
+        grant_data,effect['target']['relative_locator'],projection=projection if success else None,legacy=legacy)
     _require(canonical_bytes(worker_after)==canonical_bytes(observed),'ntfs.worker_observer_mismatch')
     trace=physical['mutation_trace']
     _require(type(trace) is dict and trace.get('capture_complete') is True
@@ -440,10 +491,10 @@ def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projec
     elif receipt['status']=='failed_no_effect':
         from .bundle_effect import _NO_EFFECT_REFS
         from .file_create import _validate_no_effect_receipt
-        worker_before=validate_bundle_observation({'bundle_observation_version':'1.0',
+        worker_before=validate_bundle_observation({'bundle_observation_version':version,
             'state':receipt['before'],'native':physical['before'],'grant':grant_data,
             'locator':physical['locator'],'handles_finalized':True},
-            grant_data,effect['target']['relative_locator'])
+            grant_data,effect['target']['relative_locator'],legacy=legacy)
         _require(worker_before['state']['exists'] is True and worker_before==observed
             and physical['stage_locator'] is None and physical['stage_identity'] is None
             and physical['rename'] is None and physical['namespace_flushed']==[]
@@ -459,8 +510,8 @@ def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projec
             'ntfs.bundle_prepared_binding_mismatch')
         if success:
             message=validate_prepared_message(checkpoint['message'],projection=projection,
-                channel_id=channel,expected_pid=checked['pid'])
-            validate_prepared_ack(canonical_bytes(checkpoint['ack']),message=message)
+                channel_id=channel,expected_pid=checked['pid'],legacy=legacy)
+            validate_prepared_ack(canonical_bytes(checkpoint['ack']),message=message,legacy=legacy)
             _require(message['stage_locator']==physical['stage_locator']==prepared_locator(projection)
                 and message['native']['native_identity']==physical['stage_identity']==observed['native']['native_identity']
                 and message['native']==observed['native'],'ntfs.bundle_prepared_binding_mismatch')
@@ -469,11 +520,20 @@ def validate_bundle_parent_finalization(reply,checked,*,grant_data,effect,projec
     return observed
 
 
-def bundle_postcondition(observation,*,grant_data,effect,projection):
+def expected_directory_binding(authority, effect):
+    # The same immutable, parent-validated response that supplied stage identity.
+    if authority.expected_after_identity(effect) is None:
+        return None
+    return parse_json_bytes(authority._response_bytes)['completion']['physical_evidence']['directory_binding']
+
+
+def bundle_postcondition(observation,*,grant_data,effect,projection,origin,legacy=False):
     """One pure projection reused by Core postvalidation and proof inspection."""
     expected=effect['content_digest']
     try:
-        value=validate_bundle_observation(observation,grant_data,effect['target']['relative_locator'],projection=projection)
+        value=validate_bundle_observation(observation,grant_data,effect['target']['relative_locator'],projection=projection,legacy=legacy)
+        if not legacy:
+            require_binding(origin,value['native'])
         _require(value['state']['exists'] is True and value['state']['digest']==expected
             and value['state']['length']==effect['content_length'],'bundle.verification_failed')
     except (PhaseError,TypeError,KeyError):

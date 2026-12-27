@@ -227,13 +227,25 @@ def verify_original(binding, run_id, request_id, expected_intent_digest):
     _require(parent['context']==context and parent['parent_execution_version']=='1.5'
         and parent['ingress_state']=='consumed' and canonical_bytes(parent['completion'])==raw,
         'recovery.original_completion_unproven')
+    from .bundle_execution import historical_bundle
+    legacy=historical_bundle(parent['completion']['physical_evidence'])
     completion=validate_bundle_worker_completion(raw,context=context,grant_data=value['grant'],
-        effect=effect,expected_pid=parent['completion']['pid'])
+        effect=effect,expected_pid=parent['completion']['pid'],legacy=legacy)
     verify_quiescence(parent,completion)
     physical=completion['physical_evidence'];verify_physical_closed(physical);trace=verify_trace(physical)
     checkpoint=physical['prepared_checkpoint']
     message=validate_prepared_message(checkpoint['message'],projection=projection,
-        channel_id=checkpoint['message']['channel_id'],expected_pid=completion['pid'])
+        channel_id=checkpoint['message']['channel_id'],expected_pid=completion['pid'],legacy=legacy)
+    if legacy and checkpoint.get('ack') is not None:
+        from .bundle_prepared import validate_prepared_ack
+        validate_prepared_ack(canonical_bytes(checkpoint['ack']),message=message,legacy=True)
+    if not legacy:
+        from .bundle_observation import require_binding
+        require_binding(physical['directory_binding'],message['native'])
+        if checkpoint['ack'] is not None:
+            _require(checkpoint['ack']['prepared_stage_digest']==digest_bytes(canonical_bytes(prepared))
+                and checkpoint['ack']['preparation_binding_digest']==digest_bytes(canonical_bytes(
+                    _record(run/'preparation-binding.json'))),'recovery.preparation_mismatch')
     _require(message['stage_locator']==physical['stage_locator']==prepared['stage_locator']
         and message['native']['native_identity']==physical['stage_identity']
         and message['native']['stat_identity']=={'device':prepared['device'],'inode':prepared['inode']},
@@ -261,6 +273,7 @@ def verify_original(binding, run_id, request_id, expected_intent_digest):
     _verify_original_attachments(binding, run_id, files)
     binding.check_evidence_root()
     return {'intent':intent,'plan':plan,'contract':contract,'projection':projection,'prepared':prepared,
+        'directory_binding':None if legacy else physical['directory_binding'],
         'parent':parent,'original_receipt':receipt,'files':files,'run':run}
 
 

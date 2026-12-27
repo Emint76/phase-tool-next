@@ -7,7 +7,7 @@ module does not grant execution, mutate storage or replace Core evidence.
 import hashlib
 import re
 
-from ...bundle import MANIFEST_NAME, OWNER_NAME, MAX_MEMBERS, parse_manifest
+from ...bundle import MAX_DEPTH, MANIFEST_NAME, OWNER_NAME, MAX_MEMBERS, parse_manifest
 from ...canonical import canonical_bytes, digest_bytes, parse_json_bytes
 from ...evidence import validate_run_id
 from ...errors import PhaseError
@@ -18,6 +18,28 @@ from .scoped import NativeRootGrant, NativeScopedTarget
 
 _DIGEST = re.compile('sha256:[0-9a-f]{64}')
 
+
+def directory_binding(identities):
+    """Full128 parent/child edges, independent of walk order and stage name."""
+    digest = hashlib.sha256(b'Phase.NTFS.BundleDirectoryBindings.v1\0')
+    for path in sorted(identities):
+        if path:
+            digest.update(canonical_bytes({
+                'path': path, 'parent_identity': identities[path.rpartition('/')[0]].as_dict(),
+                'native_identity': identities[path].as_dict()}) + b'\n')
+    return {'directory_count': len(identities) - 1,
+            'directory_bindings_digest': 'sha256:' + digest.hexdigest()}
+
+
+def require_binding(binding, native):
+    _require(type(binding) is dict and set(binding) == {'directory_count','directory_bindings_digest'}
+        and type(binding['directory_count']) is int
+        and 0 <= binding['directory_count'] <= MAX_MEMBERS * (MAX_DEPTH - 1)
+        and type(binding['directory_bindings_digest']) is str
+        and _DIGEST.fullmatch(binding['directory_bindings_digest']) is not None
+        and type(native) is dict and type(native.get('directory_count')) is int
+        and all(native.get(k) == v for k,v in binding.items()), 'ntfs.bundle_directory_binding_mismatch')
+    return native
 
 
 class _BundleHandlePins:
@@ -105,7 +127,7 @@ def verify_bundle_handle(io, handle, *, expected_identity, expected_manifest=Non
             _require(part not in old or old[part] is directory,'bundle.path_prefix_conflict')
             old[part]=directory
             if directory:expected_dirs.add(name)
-    observed={};directories=[];seen_files=set();seen_dirs=set()
+    observed={};directories=[];seen_files=set();directory_ids={'':expected_identity}
     with _BundleHandlePins() as pins:
         pending=[('',handle)]
         while pending:
@@ -125,7 +147,7 @@ def verify_bundle_handle(io, handle, *, expected_identity, expected_manifest=Non
                     and child_id.file_id==row['file_id'],'ntfs.bundle_member_identity_mismatch')
                 facts=io.assert_object(child,directory=row['directory'],expected=child_id)
                 if row['directory']:
-                    seen_dirs.add(path);pending.append((path,child));continue
+                    directory_ids[path]=child_id;pending.append((path,child));continue
                 seen_files.add(path)
                 _require(facts['links']==1,'ntfs.bundle_member_link_forbidden')
                 if path in members:
@@ -138,17 +160,18 @@ def verify_bundle_handle(io, handle, *, expected_identity, expected_manifest=Non
                     expected=manifest_raw if path==MANIFEST_NAME else owner_raw
                     _require(b''.join(io.read_chunks(child,len(expected)))==expected,'ntfs.bundle_metadata_changed')
                 io.assert_object(child,directory=False,expected=child_id)
-        _require(seen_files==expected_files and seen_dirs==expected_dirs,'bundle.membership_mismatch')
+        _require(seen_files==expected_files and directory_ids.keys()==(expected_dirs|{''}),'bundle.membership_mismatch')
         for directory,identity,entries in reversed(directories):
             io.assert_object(directory,directory=True,expected=identity)
             _require(io.entries(directory,MAX_MEMBERS+2)==entries,'ntfs.bundle_membership_changed')
         io.assert_object(handle,directory=True,expected=expected_identity)
         _require(io.directory_stat_identity(handle,expected_identity)==pair,'ntfs.bundle_stat_identity_mismatch')
+        binding=directory_binding(directory_ids)
     # Compact canonical byte/identity closure, bounded by the existing manifest.
     # It is not an extra journal; fresh inspect physically repeats this verifier.
     digest=hashlib.sha256(b'Phase.NTFS.BundleMembers.v1\0')
     for item in manifest['members']:digest.update(canonical_bytes(observed[item['path']])+b'\n')
-    return {'exists':True,'native_identity':expected_identity.as_dict(),
+    return {**binding,'exists':True,'native_identity':expected_identity.as_dict(),
         'manifest_digest':digest_bytes(manifest_raw),'manifest_length':len(manifest_raw),
         'owner':owner,'stat_identity':pair,'member_count':len(members),
         'total_length':manifest['total_length'],'member_observations_digest':'sha256:'+digest.hexdigest()}
@@ -178,5 +201,5 @@ def observe_bundle(grant, locator, *, expected_identity=None):
             and native['native_identity']==expected_identity),'ntfs.observer_identity_mismatch')
         scope.assert_bound()
     _require(not io._handles and not getattr(io,'_bundle_stat_ownership_unknown',False),'ntfs.observer_handle_finalization_unknown')
-    return {'bundle_observation_version':'1.0','state':state,'native':native,
+    return {'bundle_observation_version':'1.1','state':state,'native':native,
         'grant':grant.as_dict(),'locator':locator,'handles_finalized':True}

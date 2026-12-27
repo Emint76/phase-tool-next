@@ -38,7 +38,7 @@ def _schema(binding, manifest):
         registry=registry.schema_registry())
 
 
-def _facts(binding, manifest, receipt, proof):
+def _facts(binding, manifest, receipt, proof, *, replay=False):
     """Historical trusted-parent claims, not authentication by self-report."""
     physical = proof['physical']
     _require(physical['run_id'] == receipt['run_id']
@@ -60,13 +60,21 @@ def _facts(binding, manifest, receipt, proof):
     grant = manifest['root_grants'] if version2 else manifest['root_grants'][0]
     _require(set(physical['observations']) <= {'pre_operation','post_operation'},
         'ntfs.native_proof_shape')
+    legacy=False
+    if bundle and replay:
+        if ran:
+            from .bundle_execution import historical_bundle
+            legacy=historical_bundle(physical['parent_response']['completion']['physical_evidence'])
+        elif physical['observations']:
+            first=next(iter(physical['observations'].values()))
+            legacy=first['observation']['bundle_observation_version']=='1.0'
     for slot, wrapped in physical['observations'].items():
         _require(set(wrapped) == {'run_id','observation'} and wrapped['run_id'] == receipt['run_id'],
             'ntfs.native_proof_shape')
         item = wrapped['observation']
         if bundle:
             from .bundle_execution import validate_bundle_observation
-            validate_bundle_observation(item,grant,item['locator'])
+            validate_bundle_observation(item,grant,item['locator'],legacy=legacy)
         elif file2:
             from .file2_execution import validate_file2_observation
             precheck=(slot=='pre_operation' and no_dispatch
@@ -111,10 +119,11 @@ def _facts(binding, manifest, receipt, proof):
         finalization_check=validate_file2_parent_finalization
     if bundle:
         from .bundle_execution import validate_bundle_parent_completion,validate_bundle_parent_finalization
-        completion_check=validate_bundle_parent_completion
+        from functools import partial
+        completion_check=partial(validate_bundle_parent_completion,legacy=legacy)
         def finalization_check(reply,checked,*,grant_data,effect):
             return validate_bundle_parent_finalization(reply,checked,grant_data=grant_data,
-                effect=effect,projection=parsed)
+                effect=effect,projection=parsed,legacy=legacy)
     checked = completion_check(raw, context=context, grant_data=grant, effect=effect)
     _require(len(receipt['effect_receipts']) == 1
         and checked['effect_receipt'] == receipt['effect_receipts'][0]
@@ -181,6 +190,10 @@ def _verify_original_semantics(binding, manifest, receipt, proof):
     versioned = version1 or version2
     bundle=manifest['contract']['id'] in {'bundle_create.v1','bundle_create.v2'}
     effect,actual_effect = plan['effects'][0],effects[0]
+    if bundle:
+        from .bundle_execution import historical_bundle
+        creation=proof['physical']['parent_response']['completion']['physical_evidence']
+        legacy=historical_bundle(creation)
     if manifest['contract']['id']=='bundle_create.v2' and actual_effect['status']=='applied_verified':
         from ...continuation import prepared_record
         from ...prepared_binding import verify_prepared_binding
@@ -189,8 +202,8 @@ def _verify_original_semantics(binding, manifest, receipt, proof):
         parent=proof['physical']['parent_response']
         checkpoint=parent['completion']['physical_evidence']['prepared_checkpoint']
         message=validate_prepared_message(checkpoint['message'],projection=parsed,
-            channel_id=checkpoint['message']['channel_id'],expected_pid=parent['completion']['pid'])
-        ack=validate_prepared_ack(canonical_bytes(checkpoint['ack']),message=message)
+            channel_id=checkpoint['message']['channel_id'],expected_pid=parent['completion']['pid'],legacy=legacy)
+        ack=validate_prepared_ack(canonical_bytes(checkpoint['ack']),message=message,legacy=legacy)
         prepared=verify_prepared_binding(binding.registry,contract,intent,plan,run)
         pair=message['native']['stat_identity']
         _require(prepared==prepared_record(intent,effect,prepared_locator(parsed),
@@ -257,6 +270,7 @@ def _verify_original_semantics(binding, manifest, receipt, proof):
             parsed=binding.read(run_id=receipt['run_id'],intent_digest=digest)
             status,code,expected,actual,blockers=bundle_postcondition(
                 None if observation is None else observation['observation'],
+                origin=creation.get('directory_binding'),legacy=legacy,
                 grant_data=manifest['root_grants'][0],effect=effect,projection=parsed)
             projected=runner._result(declaration,run_id=receipt['run_id'],timestamp=intent['created_at'],
                 status=status,code=code,expected=expected,actual=actual,blockers=blockers)
@@ -292,7 +306,7 @@ def _verify_original_semantics(binding, manifest, receipt, proof):
         'ntfs.native_receipt_semantic_mismatch')
 
 
-def _check(binding, receipt, proof):
+def _check(binding, receipt, proof, *, replay=False):
     from ...installation import _NativeFileCreateReadBinding, _resolve_native_file_create_read_binding
     _require(type(binding) is _NativeFileCreateReadBinding, 'ntfs.original_read_binding_required')
     _resolve_native_file_create_read_binding(manifest_bytes=binding.manifest_bytes,
@@ -330,7 +344,7 @@ def _check(binding, receipt, proof):
         and proof['installation'] == {'id':manifest['installation_id'],'descriptor_digest':binding.manifest_digest}
         and proof['registry_snapshot_digest'] == binding.registry.digest,
         'ntfs.native_proof_binding_mismatch')
-    nonce, identity = _facts(binding, manifest, receipt, proof)
+    nonce, identity = _facts(binding, manifest, receipt, proof, replay=replay)
     _verify_original_semantics(binding,manifest,receipt,proof)
     native = {'native_binding_version':'1.0', 'installation':proof['installation'],
         'composition':manifest['composition'], 'evidence_identity':manifest['evidence_identity'],
@@ -383,7 +397,7 @@ def verify_native_terminal_proof(binding, run_root, receipt):
     # Core's completeness flag was preserved, not repaired by the attachment.
     _require(profile_digest('receipt',prepared) == proof['prepared_receipt_digest'],
         'ntfs.native_prepared_receipt_mismatch')
-    identity = _check(binding, prepared, proof)
+    identity = _check(binding, prepared, proof, replay=True)
     files = {'receipt.json':(digest_bytes(canonical_bytes(receipt)),len(canonical_bytes(receipt)))}
     attached = set()
     for path in (run_root/'attachments').iterdir():

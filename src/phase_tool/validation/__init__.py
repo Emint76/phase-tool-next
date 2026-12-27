@@ -468,7 +468,7 @@ class ValidatorRunner:
                 expected = effect["content_digest"]
                 try:
                     if self._native_authority is not None:
-                        from ..mutation.ntfs.bundle_execution import bundle_postcondition
+                        from ..mutation.ntfs.bundle_execution import bundle_postcondition,expected_directory_binding
                         authority=self._native_authority;authority.require_contract(contract)
                         observation=authority.observe(run_id=run_id,root_binding=effect['target']['root_binding'],
                             locator=effect['target']['relative_locator'],expected_identity=authority.expected_after_identity(effect))
@@ -478,6 +478,7 @@ class ValidatorRunner:
                         intent_digest=profile_digest('intent',original)
                         projection=authority.read_binding.read(run_id=run_id,intent_digest=intent_digest)
                         status,code,expected,actual,blockers=bundle_postcondition(observation,
+                            origin=expected_directory_binding(authority,effect),
                             grant_data=parse_json_bytes(projection.grant_bytes),effect=effect,projection=projection)
                     else:
                         target = Path(root_bindings[effect["target"]["root_binding"]]) / effect["target"]["relative_locator"]

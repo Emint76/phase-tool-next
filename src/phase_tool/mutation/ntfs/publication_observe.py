@@ -85,7 +85,9 @@ def verify_closed_publication_original(binding,run_id,request_id,intent_digest):
     _require(files=={n:v for n,v in before.items()if not n.startswith('recovery/')}
         and before==native_inventory(binding,run),'recovery.original_changed')
     binding.check_evidence_root()
-    return {'role':role,'manifest':manifest,'run':run,'intent':intent,'plan':plan,'projection':projection,
+    creation=physical['parent_response']['completion']['physical_evidence'] if role=='Bundle1' else {}
+    return {'directory_binding':creation.get('directory_binding'),
+        'role':role,'manifest':manifest,'run':run,'intent':intent,'plan':plan,'projection':projection,
         'closure_kind':'native_terminal_proof','receipt_present':present,
         'original_receipt_digest':profile_digest('receipt',receipt)if present else None,
         'original_terminal_status':receipt['terminal_status']if present else None,
@@ -122,14 +124,17 @@ def publication_observation_selection(binding, value):
         tuple(sorted(value['files'].items())),(os.getpid(),threading.get_ident()))
 
 
-def classify_publication_observation(original,observation):
+def classify_publication_observation(original,observation,*,replay=False):
     """Existing validators own Native shape/Bundle owner+manifest correlation."""
     effect=original['plan']['effects'][0];role=original['role']
     grant=original['manifest']['root_grants'][0];locator=effect['target']['relative_locator']
     if role=='Bundle1':
         from .bundle_execution import validate_bundle_observation,bundle_postcondition
-        checked=validate_bundle_observation(observation,grant,locator,projection=original['projection'])
-        status,*_=bundle_postcondition(checked,grant_data=grant,effect=effect,projection=original['projection'])
+        origin=original['directory_binding']
+        legacy=replay and origin is None
+        checked=validate_bundle_observation(observation,grant,locator,projection=original['projection'],legacy=legacy)
+        status,*_=bundle_postcondition(checked,grant_data=grant,effect=effect,
+            projection=original['projection'],origin=origin,legacy=legacy)
         content_ok=status=='pass'
     elif role=='File2':
         from .file2_execution import validate_file2_observation
@@ -193,7 +198,7 @@ def verify_saved_publication_observations(binding, original):
         validate_publication_observation_shape(value, original['intent'])
         expected = _publication_observation_value(binding, original, value['observation'])
         _require(digest_bytes(raw) == digest and len(raw) == size and canonical_bytes(expected) == raw
-            and classify_publication_observation(original, value['observation']),
+            and classify_publication_observation(original, value['observation'], replay=True),
             'recovery.publication_observation_mismatch')
         observations.append({'digest': digest, 'observation': value})
     _require(bool(observations), 'recovery.publication_observation_required')

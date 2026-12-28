@@ -202,6 +202,8 @@ def verify_original(binding, run_id, request_id, expected_intent_digest):
     from .bundle_prepared import validate_prepared_message,prepared_locator
     from .failure import validate_native_parent_failure
     _require(type(binding) is _NativeFileCreateReadBinding,'recovery.closed_native_role_required')
+    _require(digest_bytes(binding.manifest_bytes)==binding.manifest_digest,
+             'ntfs.original_installation_digest_mismatch')
     manifest=parse_json_bytes(binding.manifest_bytes)
     _require(manifest['native_read_installation_version']=='1.9','recovery.closed_native_role_required')
     validate_run_id(run_id);root=binding.check_evidence_root();run=root/'.phase/runs'/run_id
@@ -228,7 +230,7 @@ def verify_original(binding, run_id, request_id, expected_intent_digest):
         and parent['ingress_state']=='consumed' and canonical_bytes(parent['completion'])==raw,
         'recovery.original_completion_unproven')
     from .bundle_execution import historical_bundle
-    legacy=historical_bundle(parent['completion']['physical_evidence'])
+    legacy=historical_bundle(manifest, replay=True)
     completion=validate_bundle_worker_completion(raw,context=context,grant_data=value['grant'],
         effect=effect,expected_pid=parent['completion']['pid'],legacy=legacy)
     verify_quiescence(parent,completion)

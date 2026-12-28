@@ -363,6 +363,9 @@ def _resolve_native_file_create_read_binding(*, manifest_bytes: bytes, expected_
     _require(type(version) is str and version in {'1.0', '1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.8', '1.9'}, 'ntfs.original_installation_version_unsupported')
     if version in {'1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.8', '1.9'}:
         properties.update({'preparation_root': {'type': 'string', 'minLength': 1}, 'preparation_identity': native['evidence_identity'], 'root_projections': {'type': 'object', 'minProperties': 1, 'additionalProperties': {'type': 'string', 'minLength': 1}}})
+    if version in {'1.6', '1.7', '1.8', '1.9'} and 'bundle_evidence' in manifest:
+        from .mutation.ntfs.bundle_execution import bundle_evidence_requirement
+        properties['bundle_evidence'] = {'const': bundle_evidence_requirement()}
     Draft202012Validator({'$schema': schema['$schema'], '$defs': schema['$defs'], 'type': 'object', 'properties': properties, 'required': sorted(properties), 'additionalProperties': False}, registry=registry.schema_registry() if context is None else context.manifest_schema_registry(registry), format_checker=FormatChecker()).validate(manifest)
     _evidence_identity(canonical_bytes(manifest['evidence_identity']))
     root = PurePosixPath(manifest['evidence_root'])
@@ -778,6 +781,13 @@ class _NativeFileCreateInstallation:
         self.authority._execution_required()
         _require(registry is self.read_binding.registry and type(execute) is bool
             and faults is None, 'ntfs.closed_native_installation_required')
+        # Read-only Original resolution also accepts pre-D0 installations.
+        # Never let such a descriptor enter a new Bundle lifecycle.
+        from .canonical import parse_json_bytes
+        manifest = parse_json_bytes(self.read_binding.manifest_bytes, maximum_bytes=2*1024**2)
+        if manifest['contract']['id'] in ('bundle_create.v1', 'bundle_create.v2'):
+            from .mutation.ntfs.bundle_execution import historical_bundle
+            historical_bundle(manifest, replay=False)
         # No public caller-supplied registry/provider/profile override.
         self.authority._usable()
         _require(request.run_id == self.authority._run_id,

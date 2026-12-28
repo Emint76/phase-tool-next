@@ -343,11 +343,25 @@ def _parents(path):
         yield path
 
 
-def historical_bundle(physical):
-    # Only for replay of saved evidence; live entry points never negotiate down.
-    _require(type(physical) is dict and physical.get('native_bundle_create_version')
-             in ('1.0','1.1','1.2','1.3'), 'ntfs.worker_physical_binding_mismatch')
-    return physical['native_bundle_create_version'] in ('1.0','1.1')
+def bundle_evidence_requirement():
+    """Version the descriptor independently of the 1.6–1.9 transport routes."""
+    return {'version': '1.0', 'generation': 'D0'}
+
+
+def historical_bundle(manifest, *, replay):
+    """Only a pinned pre-extension installation may replay pre-D0 records."""
+    version = manifest.get('native_read_installation_version')
+    contract = manifest.get('contract')
+    _require(type(contract) is dict and (
+        (version == '1.6' and contract.get('id') == 'bundle_create.v1') or
+        (version in ('1.7', '1.8', '1.9') and contract.get('id') == 'bundle_create.v2')),
+        'ntfs.original_installation_binding_mismatch')
+    if 'bundle_evidence' not in manifest:
+        _require(replay is True, 'ntfs.bundle_evidence_required')
+        return True
+    _require(manifest['bundle_evidence'] == bundle_evidence_requirement(),
+             'ntfs.bundle_evidence_generation_mismatch')
+    return False
 
 
 def validate_bundle_worker_completion(raw,*,context,grant_data,effect,expected_pid,legacy=False):

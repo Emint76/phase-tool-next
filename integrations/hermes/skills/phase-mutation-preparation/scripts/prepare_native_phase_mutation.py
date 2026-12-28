@@ -171,6 +171,9 @@ def prepare_native_mutations(approved_scopes, intents):
             **{key: scope[key] for key in ("evidence_root", "evidence_identity", "preparation_root", "preparation_identity")},
             "root_grants": [scope["root_grant"]], "root_projections": {"phase_result_root": projection},
         }
+        if kind is _ExperimentalBundle1Admission:
+            from phase_tool.mutation.ntfs.bundle_execution import bundle_evidence_requirement
+            manifest["bundle_evidence"] = bundle_evidence_requirement()
         raw = canonical_bytes(manifest)
         _native_experimental_read_binding(manifest_bytes=raw, expected_manifest_digest=digest_bytes(raw), admission=admission)
         startup = {}

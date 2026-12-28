@@ -747,6 +747,8 @@ def _run_bundle_worker_transfer(launch,original,pipe,deadline,*,_qualification_e
     from .bundle_execution import _bundle_projection_from_value,run_bundle_worker
     from .bundle_stream import _bundle_binary_chunks_for_original
     from .bootstrap import _is_bundle_recovery_launch
+    from .bundle_execution import historical_bundle
+    historical_bundle(launch.manifest, replay=False)
     recovery_launch=_is_bundle_recovery_launch(launch)
     if recovery_launch and type(original) is dict and original.get('native_worker_original_version')=='4.0':
         _require(not _qualification_exchange_deadline,'ntfs.qualification_worker_exchange_scope')

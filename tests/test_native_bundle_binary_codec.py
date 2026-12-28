@@ -146,6 +146,10 @@ def test_native_bundle_worker_startup_drives_existing_normal_and_capture_adapter
          patch('phase_tool.mutation.ntfs.bundle_effect.execute_bundle_create',side_effect=effect), \
          patch('phase_tool.mutation.ntfs.bundle_recovery_terminal.windows_terminal',side_effect=terminal), \
          patch.object(entrypoint,'_close_worker_stdio') as close:
+        with pytest.raises(PhaseError, match='bundle_evidence_required'):
+            entrypoint._run_bundle_worker_transfer(launch,original,pipe,deadline)
+        assert not received and not pipe.received
+        manifest['bundle_evidence']={'version':'1.0','generation':'D0'}
         assert entrypoint._run_bundle_worker_transfer(launch,original,pipe,deadline)==0
     assert received==list(VALUES.items()) and not pipe.rows and pipe.sealed
     assert pipe.received and all(value==deadline for value in pipe.received)
@@ -207,7 +211,9 @@ def test_native_bundle_binary_replay_refuses_before_releasing_faulted_chunk(faul
 
 def test_explicit_bundle_recovery_keeps_existing_version_4_path():
     original={'native_worker_original_version':'4.0'}
-    launch=object();pipe=object();deadline=20
+    _, manifest = installed('Bundle2', semantic=True)
+    manifest['bundle_evidence']={'version':'1.0','generation':'D0'}
+    launch=SimpleNamespace(manifest=manifest);pipe=object();deadline=20
     with patch('phase_tool.mutation.ntfs.bootstrap._is_bundle_recovery_launch',return_value=True), \
          patch('phase_tool.mutation.ntfs.bundle_recovery_worker.run_recovery_worker') as run, \
          patch.object(bundle_stream,'_bundle_binary_chunks_for_original',side_effect=AssertionError) as select, \

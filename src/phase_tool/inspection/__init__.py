@@ -946,7 +946,8 @@ def inspect_run(
                     if bundle_prior is None:
                         creation=native_proof['proof']['physical']['parent_response']['completion']['physical_evidence']
                         from ..mutation.ntfs.bundle_execution import historical_bundle
-                        directory_binding=None if historical_bundle(creation) else creation['directory_binding']
+                        manifest = parse_json_bytes(original_binding.manifest_bytes, maximum_bytes=2*1024**2)
+                        directory_binding = None if historical_bundle(manifest, replay=True) else creation['directory_binding']
                     else:
                         directory_binding=bundle_native_origin['directory_binding']
                     if directory_binding is not None:

@@ -62,9 +62,17 @@ class NativePreparationTests(unittest.TestCase):
             scope = scopes[row["scope"]]
             manifest = json.loads(base64.b64decode(row["startup"]["windows"]["manifest_base64"]))
             self.assertEqual(manifest["native_read_installation_version"], version)
+            if version == "1.6":
+                self.assertEqual(manifest.get("bundle_evidence"), {"version": "1.0", "generation": "D0"})
+            else:
+                self.assertNotIn("bundle_evidence", manifest)
             self.assertEqual(manifest["root_grants"], [scope["root_grant"]])
             self.assertEqual(manifest["evidence_root"], scope["evidence_root"])
-            self.assertEqual(row["startup"]["linux"]["manifest_digest"], row["startup"]["windows"]["manifest_digest"])
+            from phase_tool.canonical import canonical_bytes, digest_bytes
+            for platform in ("windows", "linux"):
+                startup = row["startup"][platform]
+                self.assertEqual(base64.b64decode(startup["manifest_base64"], validate=True), canonical_bytes(manifest))
+                self.assertEqual(startup["manifest_digest"], digest_bytes(canonical_bytes(manifest)))
             self.assertEqual(row["inspect"]["run_id"], row["execute"]["run_id"])
             self.assertTrue(row["execute"]["request"]["candidate_path"].startswith(scope["preparation_root"] + "/"))
 

@@ -270,7 +270,27 @@ class BundleFailureOwnershipTests(unittest.TestCase):
                     grant_data=grant, effect=effect, legacy=legacy)
                 return worker.validate_bundle_parent_finalization(reply, checked, legacy=legacy, **kwargs)
 
+            # Stock saved-proof intake, with only Original storage modeled.
+            from types import SimpleNamespace
+            from phase_tool.mutation.ntfs.proof import _facts
+            from unittest.mock import Mock
+            installed = {'contract': value['contract'], 'root_grants': [grant],
+                         'native_read_installation_version': '1.9' if 'prepared_checkpoint' in physical else '1.6'}
+            current = installed | {'bundle_evidence': {'version': '1.0', 'generation': 'D0'}}
+            terminal = dict(run_id=context['run_id'], evidence={'intent_digest':context['intent_digest']},
+                            effect_receipts=[receipt], execution_disposition='executed', mutation_attempted=True)
+            saved = dict(common_guard_finalized=True, idempotency=dict(enter_started=True, entered=True,
+                finalized=True), physical=dict(run_id=context['run_id'], local_channel_sealed=True,
+                server_ingress_sealed=True, parent_safety_established=True, no_dispatch_safety_established=False,
+                observations={}, possible_dispatch=True, no_dispatch_finalization=None, parent_response=reply))
+
+            def replay(manifest):
+                return _facts(SimpleNamespace(read=Mock(return_value=project)), manifest, terminal, saved, replay=True)
+
             self.assertEqual(verify(), observation)
+            self.assertEqual(replay(current)[0], context['operation_nonce'])
+            with self.assertRaisesRegex(PhaseError, 'worker_physical_binding_mismatch'):
+                replay(installed)
             if 'prepared_checkpoint' in physical:
                 checkpoint = physical['prepared_checkpoint']
                 ack = checkpoint.pop('ack')
@@ -307,6 +327,15 @@ class BundleFailureOwnershipTests(unittest.TestCase):
                     verify(legacy=True)
                 checkpoint['ack']['bundle_prepared_ack_version'] = '1.0'
             self.assertEqual(verify(legacy=True), observation)
+            self.assertEqual(replay(installed)[0], context['operation_nonce'])
+            with self.assertRaisesRegex(PhaseError, 'worker_physical_binding_mismatch'):
+                replay(current)
+            # Without dispatch there is no completion to identify the format.
+            saved['physical'].update(parent_safety_established=False, no_dispatch_safety_established=True, possible_dispatch=False,
+                parent_response=None, observations={'pre_operation':dict(run_id=context['run_id'],
+                observation=observation)})
+            with self.assertRaisesRegex(PhaseError, 'bundle_observer_binding_mismatch'):
+                replay(current)
             with self.assertRaises(PhaseError):
                 verify()
             self.assertEqual(worker.bundle_postcondition(observation,origin=None,**kwargs)[0], 'fail')

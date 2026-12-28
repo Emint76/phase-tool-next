@@ -169,6 +169,34 @@ class OrdinaryOwnerDirectoryTests(unittest.TestCase):
         changed = deepcopy(doc); changed['phase_wheel_digest'] = 'sha256:'+'4'*64
         self.assertEqual(m.owner_directory_scope_digest(changed), domain)
 
+    def test_bundle_generation_follows_original_descriptor_not_active_role(self):
+        from phase_tool.mutation.ntfs.bundle_execution import bundle_evidence_requirement, historical_bundle
+        doc = deepcopy(self.doc)
+        for role in ('Bundle1', 'Bundle2'):
+            doc['predecessors'].append(next(row.copy() for row in doc['manifests'] if row['role'] == role))
+            doc = mutate_manifest(doc, role, lambda d: d.update(bundle_evidence=bundle_evidence_requirement()))
+        raw = canonical_bytes(doc)
+        row = next(r for r in doc['manifests'] if r['role'] == 'Bundle2')
+        _, history = factory._owner_directory_bindings_with_catalog(
+            configuration_bytes=raw, expected_configuration_digest=digest_bytes(raw),
+            manifest_bytes=base64.b64decode(row['manifest_base64']), expected_manifest_digest=row['manifest_digest'],
+            _catalog=self.catalog)
+        for role in ('Bundle1', 'Bundle2'):
+            current = history[m.ROLES.index(role)]
+            old = history[-2 if role == 'Bundle1' else -1]
+            manifest = parse_json_bytes(current.manifest_bytes)
+            def select(pin):
+                return installation._native_history_binding_for_original(history, run_id='bundle-original',
+                    contract=manifest['contract'], core=manifest['core'], installation=pin,
+                    registry_snapshot_digest=manifest['registry_snapshot_digest'])
+            for binding in (current, old):
+                selected = select({'id':manifest['installation_id'], 'descriptor_digest':binding.manifest_digest})
+                self.assertIs(selected, binding)
+                self.assertEqual(historical_bundle(parse_json_bytes(selected.manifest_bytes), replay=True),
+                                 binding is old)
+            with self.assertRaises(PhaseError):
+                select({'id':manifest['installation_id']})
+
     def test_complete_history_and_original_tuple_never_filter_foreign_reader(self):
         for role, row in zip(m.ROLES, self.history):
             manifest = parse_json_bytes(row.manifest_bytes)

@@ -100,6 +100,47 @@ class RecoveryProofComponentTests(unittest.TestCase):
             path.write_bytes(canonical_bytes({'diagnostic':'x'*(2*1024**2)}))
             with self.assertRaises(PhaseError):_record(path)
 
+    def test_bundle_descriptor_pinned_before_admission_and_original_read(self):
+        from jsonschema.exceptions import ValidationError
+        from phase_tool import installation
+        from phase_tool.mutation.ntfs.bundle_execution import bundle_evidence_requirement
+        from phase_tool.mutation.ntfs.owner_directory_fixture import _kinds
+        vectors = Path(__file__).parent / 'fixtures/native_ci148_closed_reader_manifests_v1.json'
+        rows = {r['role']:r for r in json.loads(vectors.read_bytes())['rows']}
+        for role in ('Bundle1', 'Bundle2'):
+            row = rows[role]
+            admission = _kinds()[role](canonical_bytes(row['admission']))
+            historical = row['manifest']
+            current = historical | {'bundle_evidence': bundle_evidence_requirement()}
+
+            def resolve(document, pin=None):
+                raw = canonical_bytes(document)
+                return installation._native_experimental_read_binding(manifest_bytes=raw,
+                    expected_manifest_digest=pin or digest_bytes(raw), admission=admission)
+
+            old, active = resolve(historical), resolve(current)
+            with self.assertRaisesRegex(PhaseError, 'installation_digest_mismatch'):
+                resolve(historical, active.manifest_digest)
+            for invalid in (None, {'version':'1.0','generation':'legacy'},
+                            {'version':'2.0','generation':'D0'}):
+                with self.assertRaises(ValidationError):
+                    resolve(current | {'bundle_evidence':invalid})
+            request = SimpleNamespace(run_id='model', contract_id=current['contract']['id'],
+                contract_version=current['contract']['version'], contract_digest=current['contract']['package_digest'])
+            for binding in (old, active):
+                installed = object.__new__(installation._NativeFileCreateInstallation)
+                installed._admission_attempted = False
+                installed.read_binding = binding
+                installed.authority = Mock(_run_id=request.run_id)
+                installed.check_request = Mock()
+                if binding is old:
+                    with self.assertRaisesRegex(PhaseError, 'bundle_evidence_required'):
+                        installed.admit(binding.registry, request, execute=True, faults=None)
+                    installed.check_request.assert_not_called()
+                else:
+                    installed.admit(binding.registry, request, execute=True, faults=None)
+                    installed.check_request.assert_called_once_with(request)
+
     def test_original_reads_exact_checkpoint_generation_even_without_ack(self):
         # Model storage/installation only. Use real wire correlation, prepared
         # validation, trace, process-witness and closed-resource predicates.
@@ -137,7 +178,9 @@ class RecoveryProofComponentTests(unittest.TestCase):
         failure = dict(run_id=intent['run_id'],intent_digest=digest,effect_plan_digest=intent['effect_plan_digest'],
                        operation_nonce=worker_context['operation_nonce'],parent_error={'details':details})
         records = {'intent.json':intent,'effect-plan.json':plan,'native-parent-failure.json':failure}
-        binding = Binding(canonical_bytes({'native_read_installation_version':'1.9'}),'model',Mock())
+        historical = {'native_read_installation_version':'1.9','contract':_BUNDLE2_CONTRACT_V2}
+        current = historical | {'bundle_evidence': {'version':'1.0','generation':'D0'}}
+        binding = Binding(canonical_bytes(current),digest_bytes(canonical_bytes(current)),Mock())
 
         def read():
             details['worker_completion_wire'] = wire_record(canonical_bytes(completion))
@@ -160,6 +203,12 @@ class RecoveryProofComponentTests(unittest.TestCase):
             with self.assertRaises(PhaseError):
                 read()
             checkpoint['message']['bundle_prepared_version']='1.0'
+            with self.assertRaisesRegex(PhaseError, 'worker_physical_binding_mismatch'):
+                read()
+            binding = replace(binding, manifest_bytes=canonical_bytes(historical))
+            with self.assertRaisesRegex(PhaseError, 'installation_digest_mismatch'):
+                read()
+            binding = replace(binding, manifest_digest=digest_bytes(binding.manifest_bytes))
             self.assertIsNone(read())
 
     def test_ready_rejects_foreign_original_nonce_intent_install_and_full_inode(self):

@@ -61,13 +61,9 @@ def _facts(binding, manifest, receipt, proof, *, replay=False):
     _require(set(physical['observations']) <= {'pre_operation','post_operation'},
         'ntfs.native_proof_shape')
     legacy=False
-    if bundle and replay:
-        if ran:
-            from .bundle_execution import historical_bundle
-            legacy=historical_bundle(physical['parent_response']['completion']['physical_evidence'])
-        elif physical['observations']:
-            first=next(iter(physical['observations'].values()))
-            legacy=first['observation']['bundle_observation_version']=='1.0'
+    if bundle:
+        from .bundle_execution import historical_bundle
+        legacy=historical_bundle(manifest, replay=replay)
     for slot, wrapped in physical['observations'].items():
         _require(set(wrapped) == {'run_id','observation'} and wrapped['run_id'] == receipt['run_id'],
             'ntfs.native_proof_shape')
@@ -193,7 +189,7 @@ def _verify_original_semantics(binding, manifest, receipt, proof):
     if bundle:
         from .bundle_execution import historical_bundle
         creation=proof['physical']['parent_response']['completion']['physical_evidence']
-        legacy=historical_bundle(creation)
+        legacy=historical_bundle(manifest, replay=True)
     if manifest['contract']['id']=='bundle_create.v2' and actual_effect['status']=='applied_verified':
         from ...continuation import prepared_record
         from ...prepared_binding import verify_prepared_binding

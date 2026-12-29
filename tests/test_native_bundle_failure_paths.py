@@ -13,6 +13,64 @@ from phase_tool.mutation.ntfs import bundle_execution as worker
 from .test_native_bundle_protocol import projection,CHANNEL
 
 
+class BundlePublicationObservationGenerationTests(unittest.TestCase):
+    @staticmethod
+    def _fixture():
+        from .test_native_bundle2_prepared import native_stage
+
+        project = projection()
+        value = worker._bundle_projection_value(project)
+        native = native_stage(project)
+        manifest = {'contract': value['contract'], 'root_grants': [value['grant']],
+                    'native_read_installation_version': '1.6',
+                    'bundle_evidence': {'version': '1.0', 'generation': 'D0'}}
+        # The verified Original projection for failed_no_effect at an existing
+        # destination keeps its observed identity but has no creation binding.
+        original = dict(role='Bundle1', manifest=manifest, directory_binding=None,
+                        plan={'effects': [value['effect']]}, projection=project,
+                        target_identity=native['native_identity'])
+        state = dict(known=True, exists=True, digest=project.content_digest,
+                     length=project.content_length, head_token=None)
+        current = dict(bundle_observation_version='1.1', state=state, native=native,
+                       grant=value['grant'], locator='bundle', handles_finalized=True)
+        historical = dict(current, bundle_observation_version='1.0', native={
+            key: item for key, item in native.items()
+            if key not in ('directory_count', 'directory_bindings_digest')})
+        return original, current, historical
+
+    def test_failed_no_effect_d0_rejects_historical_observation_on_replay(self):
+        from phase_tool.mutation.ntfs.publication_observe import classify_publication_observation
+
+        original, _, historical = self._fixture()
+        with self.assertRaisesRegex(PhaseError, r'ntfs\.bundle_observer_binding_mismatch'):
+            classify_publication_observation(original, historical, replay=True)
+
+    def test_failed_no_effect_d0_reads_current_observation_without_proving_publication(self):
+        from phase_tool.mutation.ntfs.publication_observe import classify_publication_observation
+
+        original, current, _ = self._fixture()
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                self.assertIs(classify_publication_observation(original, current, replay=replay), False)
+
+    def test_historical_original_still_accepts_historical_observation_on_replay(self):
+        from phase_tool.mutation.ntfs.publication_observe import classify_publication_observation
+
+        original, _, historical = self._fixture()
+        del original['manifest']['bundle_evidence']
+        self.assertIs(classify_publication_observation(original, historical, replay=True), True)
+
+    def test_d0_original_with_creation_binding_still_verifies_current_observation(self):
+        from phase_tool.mutation.ntfs.publication_observe import classify_publication_observation
+
+        original, current, _ = self._fixture()
+        original['directory_binding'] = {key: current['native'][key]
+            for key in ('directory_count', 'directory_bindings_digest')}
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                self.assertIs(classify_publication_observation(original, current, replay=replay), True)
+
+
 class BundleFailureOwnershipTests(unittest.TestCase):
     def test_create_handle_registered_before_trace_fault_and_closed_once(self):
         io=object.__new__(NativeIO);io._handles={}

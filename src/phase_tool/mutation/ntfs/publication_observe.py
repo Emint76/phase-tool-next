@@ -129,9 +129,9 @@ def classify_publication_observation(original,observation,*,replay=False):
     effect=original['plan']['effects'][0];role=original['role']
     grant=original['manifest']['root_grants'][0];locator=effect['target']['relative_locator']
     if role=='Bundle1':
-        from .bundle_execution import validate_bundle_observation,bundle_postcondition
+        from .bundle_execution import validate_bundle_observation,bundle_postcondition,historical_bundle
         origin=original['directory_binding']
-        legacy=replay and origin is None
+        legacy=historical_bundle(original['manifest'],replay=replay)
         checked=validate_bundle_observation(observation,grant,locator,projection=original['projection'],legacy=legacy)
         status,*_=bundle_postcondition(checked,grant_data=grant,effect=effect,
             projection=original['projection'],origin=origin,legacy=legacy)

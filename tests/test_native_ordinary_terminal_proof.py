@@ -40,8 +40,13 @@ def no_dispatch_proof(binding, *, invalid_ack=False):
 class OrdinaryTerminalProofTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from phase_tool.mutation.ntfs.bundle_execution import bundle_evidence_requirement
+
         cls.catalog = synthetic_catalog().check()
         cls.document = owner_document(cls.catalog)
+        for role in ('Bundle1', 'Bundle2'):
+            cls.document = mutate_manifest(cls.document, role,
+                lambda manifest: manifest.update(bundle_evidence=bundle_evidence_requirement()))
         body = canonical_bytes(cls.document)
         row = cls.document['manifests'][0]
         _, cls.bindings = factory._owner_directory_bindings_with_catalog(configuration_bytes=body,

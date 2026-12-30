@@ -67,3 +67,49 @@ requires explicit review and approval through the normal procedure.
 ## Relationship to formal qualification
 
 The historical [scenario resource index](../../qualification/scenario_resource_index_v1.json), [remaining formal qualification](FINAL_QUALIFICATION_REMAINING.md), original plan and prior verdicts remain unchanged. The full qualification campaign, its mandatory variants, repetitions, admission and release gates are not satisfied or waived. This clarification scopes the current engineering work, not the formal supported MIX release claim. In particular, deferring B01 does not turn it into PASS or N/A in the historical ledger. Other common-target concurrency-dependent cases require individual applicability review rather than blanket waiver. Canonical Evidence/Raw archival remains a separate authorized operation.
+
+## Owner-approved purpose and bounded operating scope — 2026-12-30
+
+The project goal is correct execution of a normal request from Hermes through
+Phase on Windows/NTFS, following the same logical publication model as Linux
+REF: contract-governed writes and versioning, traceable intent and evidence,
+receipts, independent verification, truthful failure reporting and permitted
+recovery. Phase is a controlled publication mechanism, not a general filesystem
+access-control or agent-monitoring system.
+
+- The intended limited deployment is one agent harness, one Phase instance,
+  its own result area, and cooperating processes. Independent simultaneous
+  changes to the same target objects or relevant namespace are outside this
+  supported operating scenario.
+- The mere ability of Hermes to write outside Phase, including ordinary
+  development writes, is not by itself a product defect. Preventing every
+  such write is not a project objective. Do not introduce separate accounts,
+  SSH transport, services, virtual machines or monitoring solely to prohibit
+  direct writes by Hermes.
+- Distinguish the ability to write outside Phase from actual interference
+  with a Phase operation. The deployment constraints, including the absence
+  of independent interference with the relevant namespace during operations,
+  still require evidence appropriate to the applicable requirements. Neither
+  a policy instruction nor a directory name alone establishes isolation.
+- Preserve all existing contract guarantees, path and identity protection,
+  no-overwrite semantics, locking, original-intent and history checks,
+  independent verification, lifecycle, recovery, security and admission
+  controls. The Linux REF cooperating-process guarantee boundary is not a
+  claim that the NTFS implementation already satisfies those guarantees.
+- Do not require additional access-control infrastructure unless a specific
+  applicable mandatory requirement or demonstrated deployment risk justifies
+  it. If an unchanged requirement cannot be satisfied in the intended
+  configuration, retain the blocker and present the exact requirement and
+  minimum necessary solution for separate review and approval.
+- Do not repeat previously accepted investigations or qualification groups
+  without a specific affected property, changed condition or mandatory
+  requirement. Retain historical results and limitations. Assess the exact
+  candidate and deployment before transferring evidence.
+
+This clarification concerns the purpose and boundaries of the limited project,
+not a new qualification or admission rule. The earlier isolation and A05-D
+conditions remain binding where applicable; no mandatory gate is waived or
+replaced by an assumption of cooperation. N3 remains open, G01 remains
+NOT_VERIFIED, and the qualified catalogue and operational admission remain
+closed. No physical test, infrastructure change, catalogue activation, merge
+or release is authorized by this clarification.

@@ -207,7 +207,7 @@ class _InspectionMCPCallOwner:
 
     def _call_locked(self,run_id,request,*,inspection_only,_include_canonical_result=False,_include_bundle_manifest=False,
             _retain_launch=False,_staged_a05=None,_c05_transport=None,_report_closed_staged_inspection_loss=False,
-            _qualification_inspection=False):
+            _qualification_inspection=False,_g01_rpc=None):
         from .parent_result import _native_file_result_mode,_native_bundle_result_mode
         from .bootstrap import _is_bundle_recovery_launch
         _require(type(_include_canonical_result)is bool and type(_include_bundle_manifest)is bool
@@ -232,7 +232,19 @@ class _InspectionMCPCallOwner:
             launch=_NativeAcceptedLaunch(**self._startup,
                 invocation_bytes=canonical_bytes(invocation),_inspection_only=inspection_only)
             self._held_launch=launch  # Retain BEFORE any process/pipe can be created.
-            if _qualification_inspection:
+            if _g01_rpc is not None:
+                from .g01_v2_mcp import _Owner
+                from .g01_creation_handle_test import _G01CreationHandleTest
+                from .input_stage import _InputOperationDeadline, _input_operation_scope
+                _require(type(self) is _Owner and not inspection_only and not _retain_launch
+                    and not _qualification_inspection and not _report_closed_staged_inspection_loss
+                    and _staged_a05 is _c05_transport is None, 'ntfs.g01_v2_owner')
+                token=_G01CreationHandleTest(launch, _mcp_rpc=_g01_rpc,
+                    _initial_deadline_ns=time.perf_counter_ns()+30_000_000_000)
+                token.claim_mcp_dispatch()
+                with _input_operation_scope(_InputOperationDeadline(_initial_deadline_ns=token.deadline_ns)):
+                    response=run_native_parent(launch,_g01_creation_handle_test=token)
+            elif _qualification_inspection:
                 _require(_staged_a05 is _c05_transport is None and not _retain_launch,
                     'ntfs.fixed_inspection_role_required')
                 options={'_qualification_inspection':True}

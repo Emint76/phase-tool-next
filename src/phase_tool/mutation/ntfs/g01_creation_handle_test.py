@@ -155,13 +155,14 @@ class _G01Kernel:
 
 class _G01CreationHandleTest:
     __slots__=('_launch','_owner','_deadline','_binding_bytes','_binding','_consumed','_initialized','_transfer',
-               '_original_reader_attempted','_original_reader_intent')
+               '_original_reader_attempted','_original_reader_intent','_mcp_rpc')
 
-    def __init__(self,launch,*,_initial_deadline_ns):
+    def __init__(self,launch,*,_initial_deadline_ns,_mcp_rpc=None):
         from .bootstrap import _NativeAcceptedLaunch
         _require(type(self)is _G01CreationHandleTest and type(launch)is _NativeAcceptedLaunch,
             'ntfs.g01_test_role_required')
         _require(not getattr(self,'_initialized',False),'ntfs.g01_test_initialization_consumed')
+        self._mcp_rpc=_mcp_rpc
         self._initialized=True;self._launch=launch;self._owner=os.getpid(),threading.get_ident()
         self._deadline=_initial_deadline_ns;self._consumed=False;self._transfer=None
         self._original_reader_attempted=False;self._original_reader_intent=None
@@ -197,10 +198,30 @@ class _G01CreationHandleTest:
             and launch._inspection_only is False and launch.invocation['request'].get('operation')=='execute',
             'ntfs.g01_test_closed_owner2_required')
         config=launch._config;graph=config['artifact_graph']
-        _require(graph['launcher_digest']==_LAUNCHER_DIGEST
-            and digest_bytes(_fixed_read(Path(config['windows_launcher'])))==_LAUNCHER_DIGEST
+        pin=_LAUNCHER_DIGEST
+        if self._mcp_rpc is not None:
+            from . import g01_v2 as v2
+            pin=v2.LAUNCHER
+            _require(self._mcp_rpc==v2.RPC and config['native_launch_version']=='2.0'
+                and role['role']=='File1' and doc['fixture_uuid']==v2.FIXTURE and launch.run_id==v2.RUN
+                and canonical_bytes(launch.invocation['request'])==canonical_bytes(v2.request(doc['preparation_root'])),
+                'ntfs.g01_v2_dispatch')
+        _require(graph['launcher_digest']==pin
+            and digest_bytes(_fixed_read(Path(config['windows_launcher'])))==pin
             and canonical_digest(graph)==launch.manifest['composition']['artifact_graph_digest'],
             'ntfs.g01_test_fixed_launcher_required')
+
+    def claim_mcp_dispatch(self):
+        """Exclusive before Core, including across a new server on the same installation."""
+        from . import g01_v2 as v2
+        launch=self._launch
+        parent=Path(launch._config['windows_launcher']).parent
+        _require(self._mcp_rpc==v2.RPC and not self._consumed
+            and _fixed_read(parent/'g01-v2-request.json')==canonical_bytes(v2.frame(launch.invocation['request'])),
+            'ntfs.g01_v2_client_frame')
+        _write_raw(parent/'g01-v2-dispatch.json',v2.dispatch(launch.invocation,
+            digest_bytes(self._binding_bytes),launch.installation_digest,os.getpid()))
+        _require(time.perf_counter_ns()<self._deadline,'ntfs.g01_test_deadline')
 
     def _parse_binding(self,raw):
         from .owner_directory_fixture import fixture_role
@@ -208,15 +229,24 @@ class _G01CreationHandleTest:
         fields={'g01_creation_handle_test_version','campaign','fixture_uuid','role','repeat','cut','run_id',
             'installation_id','contract','root_grants_digest','evidence_identity_digest',
             'preparation_identity_digest','harness','nonce','case_started_ns','case_deadline_ns'}
+        version,campaign,cut,segment='1.0',_CAMPAIGN,_CUT,'g01'
+        if self._mcp_rpc is not None:
+            from . import g01_v2 as v2
+            version,campaign,cut,segment='2.0',v2.CAMPAIGN,v2.CUT,'g01v2'
+            fields.update(('rpc_id','tool','request_digest'))
+            _require(type(value)is dict and value.get('rpc_id')==self._mcp_rpc==v2.RPC
+                and value.get('tool')==v2.TOOL and value.get('repeat')==0 and value.get('role')=='File1'
+                and value.get('request_digest')==canonical_digest(self._launch.invocation['request']),
+                'ntfs.g01_v2_request')
         _require(type(value)is dict and set(value)==fields and canonical_bytes(value)==raw
-            and value['g01_creation_handle_test_version']=='1.0'and value['campaign']==_CAMPAIGN
+            and value['g01_creation_handle_test_version']==version and value['campaign']==campaign
             and value['role']in _ROLES and type(value['repeat'])is int and 0<=value['repeat']<10
-            and value['cut']==_CUT and re.fullmatch('[0-9a-f]{64}',value['nonce'])is not None,
+            and value['cut']==cut and re.fullmatch('[0-9a-f]{64}',value['nonce'])is not None,
             'ntfs.g01_test_binding_shape')
-        case=str(uuid.uuid5(uuid.UUID(_CAMPAIGN),value['role']+':'+str(value['repeat'])))
+        case=str(uuid.uuid5(uuid.UUID(campaign),value['role']+':'+str(value['repeat'])))
         doc,role=fixture_role(type(self._launch._experimental_admission_context),self._launch._experimental_admission_context.raw)
         _require(value['fixture_uuid']==case==doc['fixture_uuid']and role['role']==value['role']
-            and value['run_id']==self._launch.run_id==f'od2-{case}-g01-{value["role"].lower()}-{value["repeat"]:02d}'
+            and value['run_id']==self._launch.run_id==f'od2-{case}-{segment}-{value["role"].lower()}-{value["repeat"]:02d}'
             and value['installation_id']==self._launch.manifest['installation_id']
             and value['contract']==self._launch.manifest['contract']
             and value['root_grants_digest']==canonical_digest(self._launch.root_grants)
@@ -272,7 +302,7 @@ class _G01CreationHandleTest:
         observed=time.perf_counter_ns()
         _require(self._binding['case_started_ns']<=observed<self._deadline,
             'ntfs.g01_test_original_reader_deadline')
-        value={'g01_original_reader_close_version':'1.0','campaign':_CAMPAIGN,'fixture_uuid':self._binding['fixture_uuid'],
+        value={'g01_original_reader_close_version':'1.0','campaign':self._binding.get('campaign',_CAMPAIGN),'fixture_uuid':self._binding['fixture_uuid'],
             'role':self._binding['role'],'repeat':self._binding['repeat'],'nonce':self._binding['nonce'],
             'run_id':launch.run_id,'installation_digest':launch.installation_digest,
             'reader_container_id':launch._config['reader_container_id'],'request':request,
@@ -286,7 +316,7 @@ class _G01CreationHandleTest:
         self._original_reader_intent=request['intent_digest']
 
 
-    def worker_job_bound(self,launch,process,parsed,*,_exchange_deadline_ns=None):
+    def worker_job_bound(self,launch,process,parsed,*,_exchange_deadline_ns=None,_ready_wire=None):
         self.check_launch(launch);self._consumed=True  # BEFORE native/offer/wait errors.
         deadline=self._deadline
         if _exchange_deadline_ns is not None:
@@ -309,6 +339,19 @@ class _G01CreationHandleTest:
             and context['installation_digest']==launch.installation_digest and DIGEST.fullmatch(context['intent_digest'])is not None
             and self._original_reader_intent==context['intent_digest'],
             'ntfs.g01_test_original_binding')
+        extra={}
+        if self._mcp_rpc is not None:
+            from . import g01_v2 as v2
+            from .worker import validate_worker_ready
+            effect=parse_json_bytes(parsed.effect_bytes)
+            _require(parsed.content_bytes==b'X' and effect['target']['relative_locator']=='g01-v2.txt',
+                'ntfs.g01_v2_file')
+            validate_worker_ready(_ready_wire,context=context,grant_data=launch.root_grant,
+                effect=effect,content=parsed.content_bytes,expected_pid=witness.pid)
+            reader=Path(launch._config['windows_launcher']).parent/'g01-before-original-query-close.json'
+            extra=dict(ready=parse_json_bytes(_ready_wire),effect=effect,invocation=launch.invocation,
+                rpc_id=self._mcp_rpc,tool=v2.TOOL,binding_digest=digest_bytes(self._binding_bytes),
+                reader_digest=digest_bytes(_fixed_read(reader)))
         control=_G01Kernel();transfer=_SenderOwnership();self._transfer=transfer
         primary=None
         try:
@@ -335,7 +378,8 @@ class _G01CreationHandleTest:
             control.call('DuplicateHandle',control.call('GetCurrentProcess',boolean=False),
                 witness.handle,harness,C.byref(copied),0x00101000,False,0)
             transfer.duplicated(copied.value)
-            offer={'g01_offer_version':'1.0','campaign':_CAMPAIGN,'cut':_CUT,'nonce':self._binding['nonce'],
+            offer={**extra,'g01_offer_version':'2.0' if extra else '1.0',
+                'campaign':self._binding['campaign'],'cut':self._binding['cut'],'nonce':self._binding['nonce'],
                 'run_id':launch.run_id,'role':self._binding['role'],'fixture_uuid':self._binding['fixture_uuid'],
                 'parent_pid':os.getpid(),'cut_wait_deadline_ns':deadline,'original_deadline_ns':self._deadline,
                 'captured_ns':time.perf_counter_ns(),'clock':'same-host-Windows-perf-counter-ns','harness_identity':{k:expected[k]for k in('pid','creation_filetime')},
@@ -361,15 +405,25 @@ class _G01CreationHandleTest:
                 'ntfs.g01_test_exact_receiver_ack_required')
             remaining();transfer.acknowledged(ack['offer_digest'])
             transfer.before_arm()
-            _write_raw(parent/'g01-parent-armed.json',{'g01_arm_version':'1.0','offer_digest':offer_digest,
+            arm={'g01_arm_version':'1.0','offer_digest':offer_digest,
                 'nonce':self._binding['nonce'],'run_id':launch.run_id,'receiver_ownership_acknowledged':True,
                 'cut_wait_deadline_ns':deadline,'original_deadline_ns':self._deadline,
-                'armed_observed_ns':time.perf_counter_ns(),'go_sent':False,'final_acceptance':None})
+                'armed_observed_ns':time.perf_counter_ns(),'go_sent':False,'final_acceptance':None}
+            _write_raw(parent/'g01-parent-armed.json',arm)
             remaining();control.call('SetEvent',events['armed']);remaining();transfer.armed()
-            # This interrupted fixture cannot grant release or send Original.
+            # V1 never releases. V2 requires live ownership across the actual client cut.
             pair=(C.c_void_p*2)(events['abort'],events['release'])
-            control.call('WaitForMultipleObjects',2,pair,False,remaining(),boolean=False)
-            raise PhaseError('ntfs.g01_test_interruption_not_observed')
+            released=control.call('WaitForMultipleObjects',2,pair,False,remaining(),boolean=False)
+            if not extra or released!=1:
+                raise PhaseError('ntfs.g01_test_interruption_not_observed')
+            raw=_fixed_read(parent/'g01-v2-disconnect.json')
+            record=parse_json_bytes(raw,maximum_bytes=65536)
+            _require(type(record)is dict and raw==canonical_bytes(v2.disconnect(offer,arm,
+                record.get('before_ns'),record.get('after_ns'))) and record['after_ns']<=time.perf_counter_ns(),
+                'ntfs.g01_v2_disconnect')
+            launch._worker_job.check_bound(process)
+            _require(witness.wait_for_exit(0)['wait_result']==0x102,'ntfs.g01_v2_worker_lost')
+            remaining();transfer.released()
         except BaseException as error:
             transfer.fail();primary=error
         finally:

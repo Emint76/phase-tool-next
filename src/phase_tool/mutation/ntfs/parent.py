@@ -304,7 +304,10 @@ class _NativeWindowsParent:
             pipe=self._launch.worker_pipe(self._worker)
             if getattr(self, '_qualification_exchange_deadline_ns', None) is not None:
                 pipe._bind_qualification_exchange_deadline(handshake_deadline)
-            self._after_worker_job_bound(self._worker,parsed,handshake_deadline)
+            token=getattr(self,'_g01_creation_handle_test',None)
+            ready_cut=token is not None and token._mcp_rpc is not None
+            if not ready_cut:
+                self._after_worker_job_bound(self._worker,parsed,handshake_deadline)
             if self._version1 or self._version2 or self._file2 or self._bundle:
                 self._launch.send_worker_original(pipe,parsed,_handshake_deadline_ns=handshake_deadline)
             else:
@@ -334,6 +337,8 @@ class _NativeWindowsParent:
                 ready_check(raw,context=context,grant_data=grant,effect=effect,
                     content=parsed.content_bytes,expected_pid=self._worker.pid,
                     **({'timestamp':parsed.timestamp} if self._version1 or self._version2 else {}))
+                if ready_cut:
+                    token.worker_job_bound(self._launch,self._worker,parsed,_ready_wire=raw)
                 self._go_attempted=True
                 pipe.send_frame(canonical_bytes({'command':'execute_version2' if self._version2 else 'execute_version1' if self._version1 else 'execute_file_create',
                     'context':context}),handshake_deadline if self._version1 or self._version2 else _deadline())

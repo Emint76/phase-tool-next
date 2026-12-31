@@ -77,7 +77,7 @@ def test_exact_case():
 
 
 def test_sdk_entry_one_shot():
-    from phase_tool.mutation.ntfs import g01_v2_mcp as server, inspection_mcp as m
+    from phase_tool.mutation.ntfs import g01_v2_mcp as server, inspection_mcp as m, input_stage
     from types import SimpleNamespace
     launch, binding = setup_case()
     token_for(launch,binding)
@@ -92,6 +92,7 @@ def test_sdk_entry_one_shot():
     with patch.object(m,'_NativeAcceptedLaunch',return_value=launch) as factory, patch.object(Launch,'check_runtime'), \
          patch.object(g,'_fixed_read',side_effect=[server_launcher(),enc(binding),enc(v.frame(launch.invocation['request']))]), \
          patch.object(g,'_write_raw') as claim, \
+         patch.object(input_stage,'os',SimpleNamespace(name='nt',getpid=os.getpid)), \
          patch.object(m,'run_native_parent',side_effect=RuntimeError('stop-before-core')) as parent:
         import asyncio
         from mcp.server.fastmcp.exceptions import ToolError

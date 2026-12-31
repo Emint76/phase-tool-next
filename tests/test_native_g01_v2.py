@@ -163,7 +163,8 @@ def test_real_parent_cut_order(mode):
                     'invalid-ready':['original'],'cut-failure':['original','ready']}[mode]
 
 
-@pytest.mark.parametrize('fault', ['ok','timeout','wrong-worker','close-error','arm-drift','late','bad-release','reader-drift'])
+@pytest.mark.parametrize('fault', ['ok','timeout','wrong-worker','close-error','arm-drift','late','bad-release',
+                                   'reader-drift','server-exited','server-unknown'])
 def test_joined_handle_exchange(fault):
     import io
     import subprocess
@@ -187,6 +188,9 @@ def test_joined_handle_exchange(fault):
     server.args = ['python','-I','-S','-B','-u',str(parent/'launcher.py'),'execute-mcp']
     server.stdin,server.stdout = io.BytesIO(),io.BytesIO()
     if fault=='close-error': server.stdout.close=Mock(side_effect=OSError('close'))
+    final_server_wait = {'ok':258,'server-exited':0,'server-unknown':0xffffffff}
+    server_wait_result = 258
+    exit_trace = []
     files = {}; events={k:threading.Event() for k in ('offer','ack','abort','armed','release')}
     def write(path,value):
         assert path.name not in files
@@ -205,6 +209,7 @@ def test_joined_handle_exchange(fault):
             if h==90: return dict(pid=43 if fault=='wrong-worker' else 42,creation_filetime=55)
             return dict(pid=binding['harness']['pid'],creation_filetime=999)
         def call(self,api,*args,**kw):
+            nonlocal server_wait_result
             if api=='OpenProcess': return 70
             if api=='GetCurrentProcess': return -1
             if api=='OpenEventW': return list(events).index(args[-1].split('-')[-1])+1
@@ -218,7 +223,16 @@ def test_joined_handle_exchange(fault):
             if api=='WaitForSingleObject':
                 if args[0]==90:
                     if fault=='late' and server.stdin.closed: return 0
+                    if args[1] and fault in final_server_wait:
+                        assert events['release'].is_set()
+                        server_wait_result = final_server_wait[fault]
+                        exit_trace.append(('worker-exit',0))
                     return 258 if not args[1] or fault=='timeout' else 0
+                if args[0]==80:
+                    assert args[1]==0
+                    if server.stdin.closed and server.stdout.closed:
+                        exit_trace.append(('server',server_wait_result))
+                    return server_wait_result
                 if args[0]>=70: return 258
                 return 0 if list(events.values())[args[0]-1].wait(min(1,args[1]/1000)) else 258
             raise AssertionError(api)
@@ -241,20 +255,24 @@ def test_joined_handle_exchange(fault):
         args=(server,parent,digest(binding),launch.installation_digest,launch.invocation['request'])
         result=pool.submit(observation.observe,*args)
         def send(): token.worker_job_bound(launch,launch._worker,parsed,_ready_wire=enc(ready))
-        if fault in ('ok','timeout'): send()
+        if fault in final_server_wait or fault=='timeout': send()
         else:
             with pytest.raises(PhaseError): send()
         with pytest.raises(PhaseError): send()
-        if fault!='ok':
+        if fault not in final_server_wait:
             with pytest.raises((PhaseError,OSError)): result.result()
             assert 'g01-v2-exit.json' not in files
         else:
-            result.result()
+            fact=result.result()
             exit_fact=parse_json_bytes(files['g01-v2-exit.json'])
+            assert exit_fact==fact
             assert exit_fact['exit_code']==9 and exit_fact['worker']['handle']==90
             assert exit_fact['worker_exit_established'] is True
             assert server.stdin.closed and server.stdout.closed
-        assert token._transfer.may_send_GO == (fault in ('ok','timeout'))
+            assert exit_trace==[('server',258),('worker-exit',0),('server',final_server_wait[fault])]
+            assert exit_fact['server_wait_result']==final_server_wait[fault]
+            assert exit_fact['classification']==('client-transport-only' if fault=='ok' else None)
+        assert token._transfer.may_send_GO == (fault in final_server_wait or fault=='timeout')
         with pytest.raises(PhaseError): observation.observe(*args)
 
 

@@ -150,10 +150,16 @@ class Receiver:
             _require(wait(handle,left())==0 and k.identity(handle)==birth,'ntfs.g01_v2_exit_unknown')
             code = _exit_code(k,handle)
             left()
+            observed_ns = time.perf_counter_ns()
+            # Only WAIT_TIMEOUT on the same creation HANDLE establishes liveness.
+            # A signaled process or a failed wait does not invalidate the Worker proof.
+            server_wait_result = wait(parent,0)
             fact = dict(g01_exit_version='2.0',worker=worker,server=incarnation,run_id=v.RUN,
                         installation_digest=installation_digest,offer_digest=digest,
                         disconnect_digest=canonical_digest(cut),exit_code=code,wait_result=0,
-                        observed_ns=time.perf_counter_ns(),worker_exit_established=True,
+                        observed_ns=observed_ns,worker_exit_established=True,
+                        server_wait_result=server_wait_result,
+                        classification='client-transport-only' if server_wait_result==258 else None,
                         events=list(k.events),final_acceptance=None)
             save('g01-v2-exit.json',fact)
         except BaseException:

@@ -17,6 +17,10 @@ class _Owner(_InspectionMCPCallOwner):
 
 
 def _server(**startup):
+    return _fixed_server(case, 'G01 v2 File1', startup)
+
+
+def _fixed_server(case, name, startup):
     admission = startup['_experimental_admission_context']
     _require(type(admission) is _ExperimentalFile1Admission, 'ntfs.g01_v2_role')
     doc = admission.document()
@@ -24,7 +28,7 @@ def _server(**startup):
              'ntfs.g01_v2_fixture')
     owner = _Owner(**startup)
     slot = threading.Lock()
-    server = FastMCP('G01 v2 File1', json_response=True)
+    server = FastMCP(name, json_response=True)
 
     @server.tool(name=case.TOOL)
     def execute(ctx: Context, run_id: StrictStr, candidate_path: StrictStr,

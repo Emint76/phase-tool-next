@@ -23,7 +23,7 @@ import os
 import time
 
 
-def setup_case():
+def setup_case(v=v):
     doc = fixture()
     row = rows(enc(doc).replace(doc['fixture_uuid'].encode(), v.FIXTURE.encode()))[0]
     launch = object.__new__(Launch)
@@ -46,9 +46,9 @@ def setup_case():
     return launch, binding
 
 
-def token_for(launch, binding, rpc=v.RPC, drift=False, launcher=None):
+def token_for(launch, binding, rpc=v.RPC, drift=False, launcher=None, base=None):
     from tests.fixtures.native.g01_v2_launcher import render
-    base = Path(__file__).absolute().parent
+    base = base or Path(__file__).absolute().parent
     pins = {str(base/'g01-creation-handle-test.json'):digest(binding)}
     launcher = render() if launcher is None else launcher
     graph = dict(launcher_digest=digest_bytes(launcher), windows=dict(dependency_file_digests={} if drift else pins))
@@ -57,7 +57,7 @@ def token_for(launch, binding, rpc=v.RPC, drift=False, launcher=None):
     launch._manifest_bytes = enc(manifest)
     launch._manifest_digest = digest(manifest)
     launch._config_bytes = enc(dict(windows_launcher=str(base/'launcher.py'), artifact_graph=graph,
-                                    dependency_file_digests=pins, native_launch_version='2.0'))
+                                    dependency_file_digests=pins, reader_container_id='c'*64, native_launch_version='2.0'))
     with patch.object(Launch,'check_runtime'), patch.object(g,'_fixed_read',side_effect=[launcher,enc(binding)]):
         return g._G01CreationHandleTest(launch, _initial_deadline_ns=time.perf_counter_ns()+30000000000,
                                         _mcp_rpc=rpc)
@@ -76,11 +76,22 @@ def test_exact_case():
             token_for(launch,binding,**options)
 
 
-def test_sdk_entry_one_shot():
+@pytest.mark.parametrize('version', [2, 3])
+def test_sdk_entry_one_shot(version, tmp_path, monkeypatch):
     from phase_tool.mutation.ntfs import g01_v2_mcp as server, inspection_mcp as m, input_stage
     from types import SimpleNamespace
-    launch, binding = setup_case()
-    token_for(launch,binding)
+    from phase_tool.mutation.ntfs import g01_v2 as v
+    if version == 3:
+        from phase_tool.mutation.ntfs import g01_v3 as v, g01_v3_mcp as server
+        from tests.test_native_g01_v3 import prepare
+        launch, binding = setup_case(v)
+        _, work, snapshot = prepare(tmp_path, monkeypatch, launch, binding)
+        launcher = snapshot['launcher.py']
+        (work/'g01-v2-request.json').write_bytes(enc(v.frame(launch.invocation['request'])))
+    else:
+        launch, binding = setup_case()
+        token_for(launch,binding)
+        launcher = server_launcher()
     sdk = server._server(config_bytes=launch._config_bytes, expected_config_digest=digest_bytes(launch._config_bytes),
                          manifest_bytes=launch._manifest_bytes, expected_manifest_digest=launch.installation_digest,
                          _experimental_admission_context=launch._experimental_admission_context)
@@ -90,7 +101,7 @@ def test_sdk_entry_one_shot():
     assert set(tool.parameters['properties']) == {'run_id','candidate_path','input_paths','expected_inputs','maximum_candidate_bytes'}
     args = launch.invocation['request']; del args['operation']
     with patch.object(m,'_NativeAcceptedLaunch',return_value=launch) as factory, patch.object(Launch,'check_runtime'), \
-         patch.object(g,'_fixed_read',side_effect=[server_launcher(),enc(binding),enc(v.frame(launch.invocation['request']))]), \
+         patch.object(g,'_fixed_read',side_effect=[launcher,enc(binding),enc(v.frame(launch.invocation['request']))]), \
          patch.object(g,'_write_raw') as claim, \
          patch.object(input_stage,'os',SimpleNamespace(name='nt',getpid=os.getpid)), \
          patch.object(m,'run_native_parent',side_effect=RuntimeError('stop-before-core')) as parent:
@@ -98,6 +109,8 @@ def test_sdk_entry_one_shot():
         from mcp.server.fastmcp.exceptions import ToolError
         def invoke(**kwargs):
             return asyncio.run(tool.run(dict(args,run_id=v.RUN,**kwargs),context=SimpleNamespace(request_id=v.RPC)))
+        with pytest.raises(ToolError,match='extra_forbidden'):
+            invoke(work='other')
         with pytest.raises(ToolError,match='extra_forbidden'):
             invoke(cut='other')
         factory.assert_not_called()
@@ -116,7 +129,7 @@ def server_launcher():
     return render()
 
 
-def worker_data(launch):
+def worker_data(launch, v=v):
     from types import SimpleNamespace
     ctx = dict(worker_protocol='phase.native.file-worker', worker_version='1.0', run_id=v.RUN,
                operation_nonce=launch.operation_nonce, installation_digest=launch.installation_digest,
@@ -166,7 +179,12 @@ def test_real_parent_cut_order(mode):
 
 @pytest.mark.parametrize('fault', ['ok','timeout','wrong-worker','close-error','arm-drift','late','bad-release',
                                    'reader-drift','server-exited','server-unknown'])
-def test_joined_handle_exchange(fault):
+@pytest.mark.parametrize('version', [2, 3])
+def test_joined_handle_exchange(fault, version, tmp_path, monkeypatch):
+    from phase_tool.mutation.ntfs import g01_v2 as v
+    if version == 3:
+        from phase_tool.mutation.ntfs import g01_v3 as v
+        from tests.test_native_g01_v3 import prepare, record_reader
     import io
     import subprocess
     import threading
@@ -175,13 +193,17 @@ def test_joined_handle_exchange(fault):
     from tests import native_g01_v2_receiver as r
     from phase_tool.mutation.ntfs.worker_job import WindowsWorkerJob
     from phase_tool.canonical import parse_json_bytes
-    launch, binding = setup_case()
+    launch, binding = setup_case(v)
     binding['harness']['image_sha256']=digest_bytes(b'image')
-    token = token_for(launch,binding)
-    parsed, ready = worker_data(launch)
+    if version == 3:
+        token, work, snapshot = prepare(tmp_path, monkeypatch, launch, binding)
+    else:
+        token = token_for(launch,binding)
+    parsed, ready = worker_data(launch, v)
     launch._worker = Mock(pid=42)
     launch._worker_job = object.__new__(WindowsWorkerJob)
-    token._original_reader_intent = digest('intent')
+    if version == 2:
+        token._original_reader_intent = digest('intent')
     parent = Path(launch._config['windows_launcher']).parent
     server = object.__new__(subprocess.Popen)
     server._child_created = False
@@ -193,13 +215,22 @@ def test_joined_handle_exchange(fault):
     server_wait_result = 258
     exit_trace = []
     files = {}; events={k:threading.Event() for k in ('offer','ack','abort','armed','release')}
+    sent = threading.Event()
+    server.stdin.flush = sent.set
+    real_write, real_read = g._write_raw, g._fixed_read
     def write(path,value):
+        if version == 3:
+            assert path.parent == work
         assert path.name not in files
         value = dict(value)
         if fault=='arm-drift' and path.name=='g01-parent-armed.json': value['offer_digest']=digest('other')
         if fault=='bad-release' and path.name=='g01-v2-disconnect.json': value['rpc_id']='other'
+        if version == 3:
+            real_write(path, value)
         files[path.name]=enc(value)
     def read(path):
+        if version == 3:
+            return real_read(path)
         return server_launcher() if path.name=='launcher.py' else files[path.name]
     class Kernel:
         def __init__(self): self.events=[]; self.handles=[]
@@ -240,22 +271,47 @@ def test_joined_handle_exchange(fault):
         def close_local(self): pass
     witness=Mock(pid=42,handle=89)
     witness.wait_for_exit.return_value=dict(wait_result=258,worker_exit_established=False,pid=42,creation_filetime=55)
-    with patch.object(g,'_G01Kernel',Kernel), patch.object(g,'WindowsProcessWitness',return_value=witness), \
+    with patch.object(g,'_G01Kernel',Kernel), \
          patch.object(WindowsWorkerJob,'check_bound'), patch.object(Launch,'check_runtime'), \
          patch.object(g,'_artifact_read',return_value=b'image'), patch.object(g,'_fixed_read',side_effect=read), \
          patch.object(g,'_write_raw',side_effect=write), patch.object(r,'_events',return_value={k:i+1 for i,k in enumerate(events)}), \
          patch.object(r,'_self_identity',return_value=dict(pid=binding['harness']['pid'],creation_filetime=999)), \
          patch.object(r,'_exit_code',return_value=9), ThreadPoolExecutor(1) as pool:
-        files['g01-creation-handle-test.json']=enc(binding)
-        files['g01-v2-dispatch.json']=enc(v.dispatch(launch.invocation,digest(binding),launch.installation_digest,server.pid))
-        files['g01-before-original-query-close.json']=enc(dict(
-            campaign=v.CAMPAIGN,role='File1',fixture_uuid=v.FIXTURE,run_id=v.RUN,nonce=binding['nonce'],
-            installation_digest=launch.installation_digest,creation_handle_closed=True,all_streams_closed=True,
-            request=dict(intent_digest=digest('intent'),operation_nonce='wrong' if fault=='reader-drift' else launch.operation_nonce)))
-        observation=r.Receiver()
+        if version == 2:
+            files['g01-creation-handle-test.json']=enc(binding)
+            files['g01-v2-dispatch.json']=enc(v.dispatch(launch.invocation,digest(binding),launch.installation_digest,server.pid))
+            files['g01-before-original-query-close.json']=enc(dict(
+                campaign=v.CAMPAIGN,role='File1',fixture_uuid=v.FIXTURE,run_id=v.RUN,nonce=binding['nonce'],
+                installation_digest=launch.installation_digest,creation_handle_closed=True,all_streams_closed=True,
+                request=dict(intent_digest=digest('intent'),operation_nonce='wrong' if fault=='reader-drift' else launch.operation_nonce)))
+            observation=r.Receiver()
+        else:
+            observation=r.ReceiverV3()
         args=(server,parent,digest(binding),launch.installation_digest,launch.invocation['request'])
+        if version == 3:
+            work.rename(tmp_path / 'old')
+            work.mkdir()
+            with pytest.raises(PhaseError, match='work_binding'):
+                r.ReceiverV3().observe(*args)
+            with pytest.raises(PhaseError, match='work_binding'):
+                token.claim_mcp_dispatch()
+            assert not list(work.iterdir()) and not server.stdin.getvalue()
+            work.rename(tmp_path / 'foreign')
+            (tmp_path / 'old').rename(work)
         result=pool.submit(observation.observe,*args)
-        def send(): token.worker_job_bound(launch,launch._worker,parsed,_ready_wire=enc(ready))
+        if version == 3:
+            if not sent.wait(2):
+                result.result()
+                pytest.fail('no request')
+            token.claim_mcp_dispatch()
+            with pytest.raises(PhaseError, match='g01_v3_reuse'):
+                r.ReceiverV3().observe(*args)
+            with pytest.raises(PhaseError, match='g01_v3_reuse'):
+                token.claim_mcp_dispatch()
+            record_reader(token, launch, fault)
+        def send():
+            with patch.object(g,'WindowsProcessWitness',return_value=witness):
+                token.worker_job_bound(launch,launch._worker,parsed,_ready_wire=enc(ready))
         if fault in final_server_wait or fault=='timeout': send()
         else:
             with pytest.raises(PhaseError): send()
@@ -267,6 +323,13 @@ def test_joined_handle_exchange(fault):
             fact=result.result()
             exit_fact=parse_json_bytes(files['g01-v2-exit.json'])
             assert exit_fact==fact
+            if version == 3:
+                assert {x.name: x.read_bytes() for x in work.iterdir()} == files
+                assert set(files) == {'g01-v2-request.json', 'g01-v2-dispatch.json',
+                    'g01-before-original-query-close.json', 'g01-worker-offer.json',
+                    'g01-receiver-ack.json', 'g01-parent-armed.json',
+                    'g01-v2-disconnect.json', 'g01-v2-exit.json'}
+                assert {x.name: x.read_bytes() for x in parent.iterdir()} == snapshot
             assert exit_fact['exit_code']==9 and exit_fact['worker']['handle']==90
             assert exit_fact['worker_exit_established'] is True
             assert server.stdin.closed and server.stdout.closed
@@ -330,17 +393,27 @@ def test_v1_real_fixed_binding_unchanged():
         token_for(launch,binding,rpc=None)
 
 
-def test_rendered_dispatch_and_fresh_inspection():
+@pytest.mark.parametrize('version', [2, 3])
+def test_rendered_dispatch_and_fresh_inspection(version):
     from types import SimpleNamespace
     from unittest.mock import Mock
     from phase_tool.mutation.ntfs import inspection_mcp, g01_v2_mcp
-    launch, _ = setup_case()
+    if version == 3:
+        from phase_tool.mutation.ntfs import g01_v3, g01_v3_mcp as server
+        from tests.fixtures.native.g01_v3_launcher import render
+        launch, _ = setup_case(g01_v3)
+        raw = render()
+        assert digest_bytes(raw) == g01_v3.LAUNCHER
+    else:
+        server = g01_v2_mcp
+        launch, _ = setup_case()
+        raw = server_launcher()
     ns = dict(__name__='component')
-    exec(compile(server_launcher(),'launcher.py','exec'),ns)
+    exec(compile(raw,'launcher.py','exec'),ns)
     outer = dict(native_fixed_startup_version='2.0',config_digest='config',manifest_digest='manifest')
     ns.update(os=SimpleNamespace(name='nt'), fixed_windows_mcp_sdk_bootstrap=Mock(),
               fixed_startup=lambda:(outer,b'config',b'manifest',Launch,launch._experimental_admission_context))
-    with patch.object(g01_v2_mcp,'run_g01_v2_mcp',return_value=11) as execute, \
+    with patch.object(server,f'run_g01_v{version}_mcp',return_value=11) as execute, \
          patch.object(inspection_mcp,'run_native_inspection_mcp',return_value=12) as inspect:
         for role, result in [('execute-mcp',11), ('inspect-mcp',12)]:
             ns['sys']=SimpleNamespace(argv=['launcher.py',role])

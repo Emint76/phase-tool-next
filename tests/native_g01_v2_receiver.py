@@ -12,13 +12,13 @@ from phase_tool.mutation.ntfs import g01_creation_handle_test as g, g01_v2 as v
 from phase_tool.mutation.ntfs.native import _require
 
 
-def _events(kernel, nonce):
+def _events(kernel, nonce, fixture):
     api = kernel.k.CreateEventW
     api.argtypes = [C.c_void_p, C.c_int32, C.c_int32, C.c_wchar_p]
     api.restype = C.c_void_p
     events = {}
     for key in ('offer','ack','abort','armed','release'):
-        name = 'Local\\Phase-G01-' + v.FIXTURE + '-' + nonce + '-' + key
+        name = 'Local\\Phase-G01-' + fixture + '-' + nonce + '-' + key
         events[key] = kernel.retain(kernel.call('CreateEventW', None, True, False, name))
         _require(kernel.events[-1]['winerror'] != 183, 'ntfs.g01_v2_event_collision')
     return events
@@ -46,10 +46,16 @@ def _read(path):
 
 class Receiver:
     consumed = False
+    case = v
+    version = '2.0'
+
+    def _records(self, base, binding):
+        return base
 
     def observe(self, server, base, binding_digest, installation_digest, request):
         _require(not self.consumed,'ntfs.g01_v2_consumed')
         self.consumed = True
+        v = self.case
         k = self.kernel = g._G01Kernel()
         self.server = server
         binding = _read(base/'g01-creation-handle-test.json')
@@ -57,7 +63,7 @@ class Receiver:
         _require(canonical_digest(binding)==binding_digest and binding['campaign']==v.CAMPAIGN
                  and binding['fixture_uuid']==v.FIXTURE and binding['run_id']==v.RUN
                  and binding['cut']==v.CUT and binding['role']=='File1'
-                 and binding['g01_creation_handle_test_version']=='2.0'
+                 and binding['g01_creation_handle_test_version']==self.version
                  and binding['rpc_id']==v.RPC and binding['tool']==v.TOOL
                  and identity=={key:binding['harness'][key] for key in identity}
                  and binding['request_digest']==canonical_digest(request) and request['operation']=='execute',
@@ -80,11 +86,18 @@ class Receiver:
             left()
             _require(k.identity(parent)==incarnation and incarnation['pid']==server.pid and wait(parent,0)==258
                      and k.identity(handle)==birth and wait(handle,0)==258,'ntfs.g01_v2_live')
+        def record(name):
+            return self._records(base, binding) / name
         def save(name,value):
-            g._write_raw(base/name,value)
-            _require(g._fixed_read(base/name)==canonical_bytes(value),'ntfs.g01_v2_readback')
+            g._write_raw(record(name),value)
+            _require(g._fixed_read(record(name))==canonical_bytes(value),'ntfs.g01_v2_readback')
         left()
-        events = _events(k,binding['nonce'])
+        if self.version == '3.0':
+            _require(type(deadline) is int and type(binding['case_started_ns']) is int
+                     and deadline - binding['case_started_ns'] == 30_000_000_000,
+                     'ntfs.g01_v3_clock')
+            _require(not any(self._records(base, binding).iterdir()), 'ntfs.g01_v3_reuse')
+        events = _events(k,binding['nonce'],v.FIXTURE)
         try:
             frame = v.frame(request)
             save('g01-v2-request.json',frame)
@@ -93,12 +106,12 @@ class Receiver:
             _require(server.stdin.write(wire)==len(wire),'ntfs.g01_v2_send')
             server.stdin.flush()
             _require(wait(events['offer'],left())==0,'ntfs.g01_v2_offer_timeout')
-            offer = _read(base/'g01-worker-offer.json')
+            offer = _read(record('g01-worker-offer.json'))
             digest = canonical_digest(offer)
             ctx,inv,worker = offer['context'],offer['invocation'],offer['worker']
-            _require(g._fixed_read(base/'g01-v2-dispatch.json')==canonical_bytes(
+            _require(g._fixed_read(record('g01-v2-dispatch.json'))==canonical_bytes(
                 v.dispatch(inv,binding_digest,installation_digest,server.pid)), 'ntfs.g01_v2_dispatch')
-            reader = _read(base/'g01-before-original-query-close.json')
+            reader = _read(record('g01-before-original-query-close.json'))
             _require(offer['g01_offer_version']=='2.0' and offer['binding_digest']==binding_digest
                      and all(offer[key]==binding[key] for key in ('nonce','campaign','role','fixture_uuid',
                              'run_id','rpc_id','tool','cut')) and offer['harness_identity']==identity
@@ -130,7 +143,7 @@ class Receiver:
             save('g01-receiver-ack.json',ack)
             k.call('SetEvent',events['ack'])
             _require(wait(events['armed'],left())==0,'ntfs.g01_v2_arm_timeout')
-            arm = _read(base/'g01-parent-armed.json')
+            arm = _read(record('g01-parent-armed.json'))
             _require(arm==dict(g01_arm_version='1.0',offer_digest=digest,nonce=binding['nonce'],run_id=v.RUN,
                      receiver_ownership_acknowledged=True,cut_wait_deadline_ns=deadline,
                      original_deadline_ns=binding['case_deadline_ns'],armed_observed_ns=arm['armed_observed_ns'],
@@ -168,3 +181,11 @@ class Receiver:
             raise
         k.close_local()
         return fact
+
+
+class ReceiverV3(Receiver):
+    from phase_tool.mutation.ntfs import g01_v3 as case
+    version = '3.0'
+
+    def _records(self, base, binding):
+        return self.case.checked(base, binding.get('work'))

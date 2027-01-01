@@ -13,6 +13,18 @@ def prepare(tmp_path, monkeypatch, launch, binding):
     base.mkdir()
     work.mkdir()
     monkeypatch.setattr(case, 'WORK', work)
+    if work.drive != 'C:':
+        # Protocol fixtures only. The swap regression requires actual C: pins.
+        from contextlib import contextmanager
+        from phase_tool.mutation.ntfs.native import NativeIdentity
+
+        @contextmanager
+        def opened(root):
+            info = root.stat()
+            identity = NativeIdentity(info.st_dev, info.st_ino.to_bytes(16, 'little').hex())
+            yield None, None, None, identity, None
+
+        monkeypatch.setattr(case, '_opened_parent', opened)
     binding.update(g01_creation_handle_test_version='3.0', work=case.measure(base))
     snapshot = {'launcher.py': render(), 'g01-creation-handle-test.json': enc(binding)}
     for name, data in snapshot.items():
@@ -83,3 +95,37 @@ def test_pinned_clock_and_restart(tmp_path, monkeypatch):
         fresh.claim_mcp_dispatch()
     assert {p.name: p.read_bytes() for p in work.iterdir()} == before
     assert {p.name: p.read_bytes() for p in program.iterdir()} == snapshot
+
+
+def test_dispatch_swap_at_exclusive_create(tmp_path, monkeypatch):
+    """Use actual C: directory sharing, not a simulated Worker or a timing race."""
+    from phase_tool.mutation.ntfs import g01_creation_handle_test as g, g01_v3 as case
+    from tests.test_native_g01_v2 import setup_case
+    if tmp_path.drive != 'C:':
+        pytest.skip('requires disposable C: NTFS temp root')
+    launch, binding = setup_case(case)
+    token, work, _ = prepare(tmp_path, monkeypatch, launch, binding)
+    (work / 'g01-v2-request.json').write_bytes(enc(case.frame(launch.invocation['request'])))
+    moved = tmp_path / 'moved'
+    foreign = tmp_path / 'foreign'
+    foreign.mkdir()
+    writer = g._write_raw
+    attempts = []
+
+    def swap_then_write(path, value):
+        assert path == work / 'g01-v2-dispatch.json'
+        attempts.append(path)
+        try:
+            work.rename(moved)
+        except PermissionError as error:
+            assert error.winerror in (5, 32)
+        else:
+            foreign.rename(work)
+        writer(path, value)
+
+    monkeypatch.setattr(g, '_write_raw', swap_then_write)
+    token.claim_mcp_dispatch()
+    assert len(attempts) == 1
+    assert not (work if moved.exists() else foreign).joinpath('g01-v2-dispatch.json').exists()
+    assert (work / 'g01-v2-dispatch.json').is_file()
+    work.rename(moved)  # positive control: no leaked pin after the call

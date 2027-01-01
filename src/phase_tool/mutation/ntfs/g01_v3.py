@@ -1,10 +1,12 @@
 """Installation-only G01 v3 File1 case. No caller path or directory creation."""
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 import stat
 import uuid
 
 from . import g01_v2 as protocol
+from .c05_windows_transport import _opened_parent
 from .native import _require
 
 CUT, TOOL, request = protocol.CUT, protocol.TOOL, protocol.request
@@ -40,3 +42,16 @@ def measure(program):
 def checked(program, pin):
     _require(measure(program) == pin, 'ntfs.g01_v3_work_binding')
     return WORK
+
+
+@contextmanager
+def records(program, pin):
+    """Keep the C: no-delete ancestor chain open across the actual record I/O."""
+    with _opened_parent(WORK) as (_, _, _, identity, _check):
+        # Compare the approved stat fields to FileIdInfo on the retained HANDLE.
+        # As in NativeIO.directory_stat_identity, FileId128 is little endian.
+        root = checked(program, pin)
+        _require(pin['device'] == str(identity.volume_serial)
+                 and pin['file_id'] == str(int.from_bytes(bytes.fromhex(identity.file_id), 'little')),
+                 'ntfs.g01_v3_work_binding')
+        yield root

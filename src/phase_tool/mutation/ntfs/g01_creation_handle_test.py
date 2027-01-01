@@ -8,6 +8,7 @@ finite receiver must independently query/wait/close, or establish its own exit
 while retaining unknown worker outcome. No Native qualification is implied.
 """
 from __future__ import annotations
+from contextlib import nullcontext
 import ctypes as C
 import os
 from pathlib import Path
@@ -181,7 +182,8 @@ class _G01CreationHandleTest:
             and deadline-started==30_000_000_000,'ntfs.g01_test_owner_clock_mismatch')
         self._deadline=deadline
         if self._mcp_rpc is not None:
-            self._records()
+            with self._records():
+                pass
 
     @property
     def deadline_ns(self):
@@ -221,25 +223,25 @@ class _G01CreationHandleTest:
         from . import g01_v3
         program=Path(self._launch._config['windows_launcher']).parent
         if getattr(self, '_mcp_rpc', None) == g01_v3.RPC:
-            return g01_v3.checked(program, self._binding['work'])
-        return program
+            return g01_v3.records(program, self._binding['work'])
+        return nullcontext(program)
 
     def claim_mcp_dispatch(self):
         """Exclusive before Core, including across a new server on the same installation."""
         case=self._case()
         launch=self._launch
         from . import g01_v3
-        if case is g01_v3:
-            parent=self._records()
-            with os.scandir(parent) as entries:
-                first=next(entries, None)
-                _require(first is not None and first.name=='g01-v2-request.json'
-                    and next(entries, None) is None, 'ntfs.g01_v3_reuse')
-        _require(self._mcp_rpc==case.RPC and not self._consumed
-            and _fixed_read(self._records()/'g01-v2-request.json')==canonical_bytes(case.frame(launch.invocation['request'])),
-            'ntfs.g01_v2_client_frame')
-        _write_raw(self._records()/'g01-v2-dispatch.json',case.dispatch(launch.invocation,
-            digest_bytes(self._binding_bytes),launch.installation_digest,os.getpid()))
+        with self._records() as parent:
+            if case is g01_v3:
+                with os.scandir(parent) as entries:
+                    first=next(entries, None)
+                    _require(first is not None and first.name=='g01-v2-request.json'
+                        and next(entries, None) is None, 'ntfs.g01_v3_reuse')
+            _require(self._mcp_rpc==case.RPC and not self._consumed
+                and _fixed_read(parent/'g01-v2-request.json')==canonical_bytes(case.frame(launch.invocation['request'])),
+                'ntfs.g01_v2_client_frame')
+            _write_raw(parent/'g01-v2-dispatch.json',case.dispatch(launch.invocation,
+                digest_bytes(self._binding_bytes),launch.installation_digest,os.getpid()))
         _require(time.perf_counter_ns()<self._deadline,'ntfs.g01_test_deadline')
 
     def _parse_binding(self,raw):
@@ -333,8 +335,8 @@ class _G01CreationHandleTest:
             'observed_perf_counter_ns':observed,'scope':'G01_PRE_WORKER_ORIGINAL_READER_CLOSURE_ONLY',
             'final_acceptance':None,'qualification_credit':0}
         _require(len(canonical_bytes(value))<=65536,'ntfs.g01_test_original_reader_record_bound')
-        path=self._records()/'g01-before-original-query-close.json'
-        _write_raw(path,value)
+        with self._records() as parent:
+            _write_raw(parent/'g01-before-original-query-close.json',value)
         _require(time.perf_counter_ns()<self._deadline,'ntfs.g01_test_original_reader_deadline')
         self._original_reader_intent=request['intent_digest']
 
@@ -371,10 +373,11 @@ class _G01CreationHandleTest:
                 'ntfs.g01_v2_file')
             validate_worker_ready(_ready_wire,context=context,grant_data=launch.root_grant,
                 effect=effect,content=parsed.content_bytes,expected_pid=witness.pid)
-            reader=self._records()/'g01-before-original-query-close.json'
+            with self._records() as parent:
+                reader=_fixed_read(parent/'g01-before-original-query-close.json')
             extra=dict(ready=parse_json_bytes(_ready_wire),effect=effect,invocation=launch.invocation,
                 rpc_id=self._mcp_rpc,tool=case.TOOL,binding_digest=digest_bytes(self._binding_bytes),
-                reader_digest=digest_bytes(_fixed_read(reader)))
+                reader_digest=digest_bytes(reader))
         control=_G01Kernel();transfer=_SenderOwnership();self._transfer=transfer
         primary=None
         try:
@@ -411,13 +414,17 @@ class _G01CreationHandleTest:
                 'job_handle_duplicated':False,'observation_authoritative':False,'final_acceptance':None}
             raw=canonical_bytes(offer);offer_digest=digest_bytes(raw)
             transfer.before_offer(offer_digest)  # BEFORE first potentially visible byte.
-            remaining();_write_raw(self._records()/'g01-worker-offer.json',offer);remaining()
+            remaining()
+            with self._records() as parent:
+                _write_raw(parent/'g01-worker-offer.json',offer)
+            remaining()
             control.call('SetEvent',events['offer']);remaining()
             pair=(C.c_void_p*2)(events['abort'],events['ack'])
             result=control.call('WaitForMultipleObjects',2,pair,False,remaining(),boolean=False)
             _require(result==1,'ntfs.g01_test_ack_unconfirmed')
             remaining()
-            ack_raw=_fixed_read(self._records()/'g01-receiver-ack.json')
+            with self._records() as parent:
+                ack_raw=_fixed_read(parent/'g01-receiver-ack.json')
             ack=parse_json_bytes(ack_raw,maximum_bytes=65536)
             _require(canonical_bytes(ack)==ack_raw and ack=={
                 'g01_ack_version':'1.0','offer_digest':offer_digest,'nonce':self._binding['nonce'],
@@ -431,14 +438,16 @@ class _G01CreationHandleTest:
                 'nonce':self._binding['nonce'],'run_id':launch.run_id,'receiver_ownership_acknowledged':True,
                 'cut_wait_deadline_ns':deadline,'original_deadline_ns':self._deadline,
                 'armed_observed_ns':time.perf_counter_ns(),'go_sent':False,'final_acceptance':None}
-            _write_raw(self._records()/'g01-parent-armed.json',arm)
+            with self._records() as parent:
+                _write_raw(parent/'g01-parent-armed.json',arm)
             remaining();control.call('SetEvent',events['armed']);remaining();transfer.armed()
             # V1 never releases. V2 requires live ownership across the actual client cut.
             pair=(C.c_void_p*2)(events['abort'],events['release'])
             released=control.call('WaitForMultipleObjects',2,pair,False,remaining(),boolean=False)
             if not extra or released!=1:
                 raise PhaseError('ntfs.g01_test_interruption_not_observed')
-            raw=_fixed_read(self._records()/'g01-v2-disconnect.json')
+            with self._records() as parent:
+                raw=_fixed_read(parent/'g01-v2-disconnect.json')
             record=parse_json_bytes(raw,maximum_bytes=65536)
             _require(type(record)is dict and raw==canonical_bytes(case.disconnect(offer,arm,
                 record.get('before_ns'),record.get('after_ns'))) and record['after_ns']<=time.perf_counter_ns(),

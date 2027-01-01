@@ -3,6 +3,7 @@
 Caller owns the initialized binary stdio server and sole client endpoints.
 No process creation, termination, retry, cleanup of unknown owners or inspect.
 """
+from contextlib import nullcontext
 import ctypes as C
 import subprocess
 import time
@@ -50,7 +51,7 @@ class Receiver:
     version = '2.0'
 
     def _records(self, base, binding):
-        return base
+        return nullcontext(base)
 
     def observe(self, server, base, binding_digest, installation_digest, request):
         _require(not self.consumed,'ntfs.g01_v2_consumed')
@@ -86,17 +87,20 @@ class Receiver:
             left()
             _require(k.identity(parent)==incarnation and incarnation['pid']==server.pid and wait(parent,0)==258
                      and k.identity(handle)==birth and wait(handle,0)==258,'ntfs.g01_v2_live')
-        def record(name):
-            return self._records(base, binding) / name
+        def read(name):
+            with self._records(base, binding) as root:
+                return _read(root / name)
         def save(name,value):
-            g._write_raw(record(name),value)
-            _require(g._fixed_read(record(name))==canonical_bytes(value),'ntfs.g01_v2_readback')
+            with self._records(base, binding) as root:
+                g._write_raw(root / name,value)
+                _require(g._fixed_read(root / name)==canonical_bytes(value),'ntfs.g01_v2_readback')
         left()
         if self.version == '3.0':
             _require(type(deadline) is int and type(binding['case_started_ns']) is int
                      and deadline - binding['case_started_ns'] == 30_000_000_000,
                      'ntfs.g01_v3_clock')
-            _require(not any(self._records(base, binding).iterdir()), 'ntfs.g01_v3_reuse')
+            with self._records(base, binding) as root:
+                _require(not any(root.iterdir()), 'ntfs.g01_v3_reuse')
         events = _events(k,binding['nonce'],v.FIXTURE)
         try:
             frame = v.frame(request)
@@ -106,12 +110,13 @@ class Receiver:
             _require(server.stdin.write(wire)==len(wire),'ntfs.g01_v2_send')
             server.stdin.flush()
             _require(wait(events['offer'],left())==0,'ntfs.g01_v2_offer_timeout')
-            offer = _read(record('g01-worker-offer.json'))
+            offer = read('g01-worker-offer.json')
             digest = canonical_digest(offer)
             ctx,inv,worker = offer['context'],offer['invocation'],offer['worker']
-            _require(g._fixed_read(record('g01-v2-dispatch.json'))==canonical_bytes(
-                v.dispatch(inv,binding_digest,installation_digest,server.pid)), 'ntfs.g01_v2_dispatch')
-            reader = _read(record('g01-before-original-query-close.json'))
+            with self._records(base, binding) as root:
+                _require(g._fixed_read(root/'g01-v2-dispatch.json')==canonical_bytes(
+                    v.dispatch(inv,binding_digest,installation_digest,server.pid)), 'ntfs.g01_v2_dispatch')
+            reader = read('g01-before-original-query-close.json')
             _require(offer['g01_offer_version']=='2.0' and offer['binding_digest']==binding_digest
                      and all(offer[key]==binding[key] for key in ('nonce','campaign','role','fixture_uuid',
                              'run_id','rpc_id','tool','cut')) and offer['harness_identity']==identity
@@ -143,7 +148,7 @@ class Receiver:
             save('g01-receiver-ack.json',ack)
             k.call('SetEvent',events['ack'])
             _require(wait(events['armed'],left())==0,'ntfs.g01_v2_arm_timeout')
-            arm = _read(record('g01-parent-armed.json'))
+            arm = read('g01-parent-armed.json')
             _require(arm==dict(g01_arm_version='1.0',offer_digest=digest,nonce=binding['nonce'],run_id=v.RUN,
                      receiver_ownership_acknowledged=True,cut_wait_deadline_ns=deadline,
                      original_deadline_ns=binding['case_deadline_ns'],armed_observed_ns=arm['armed_observed_ns'],
@@ -188,4 +193,4 @@ class ReceiverV3(Receiver):
     version = '3.0'
 
     def _records(self, base, binding):
-        return self.case.checked(base, binding.get('work'))
+        return self.case.records(base, binding.get('work'))

@@ -81,8 +81,17 @@ def test_pinned_clock_and_restart(tmp_path, monkeypatch):
                          launcher=snapshot['launcher.py'], **options)
 
     assert token.deadline_ns == binding['case_deadline_ns']
-    with pytest.raises(PhaseError, match='owner_clock_mismatch'):
-        restart(dict(binding, case_deadline_ns=token.deadline_ns - 1))
+    start = binding['case_started_ns']
+    assert token.deadline_ns == start + 900_000_000_000
+    for duration in (30_000_000_000, 899_999_999_999, 900_000_000_001):
+        with pytest.raises(PhaseError, match='owner_clock_mismatch'):
+            restart(dict(binding, case_deadline_ns=start + duration))
+    with monkeypatch.context() as clock:
+        clock.setattr('time.perf_counter_ns', lambda: start + 60_000_000_000)
+        assert restart(binding).deadline_ns == token.deadline_ns
+        clock.setattr('time.perf_counter_ns', lambda: token.deadline_ns)
+        with pytest.raises(PhaseError, match='owner_clock_mismatch'):
+            restart(binding)
     with pytest.raises(PhaseError, match='source_graph'):
         restart(binding, drift=True)
     with pytest.raises(PhaseError, match='work_binding'):

@@ -234,15 +234,19 @@ class _InspectionMCPCallOwner:
             self._held_launch=launch  # Retain BEFORE any process/pipe can be created.
             if _g01_rpc is not None:
                 from .g01_v2_mcp import _Owner
-                from .g01_creation_handle_test import _G01CreationHandleTest
+                from .g01_creation_handle_test import _G01CreationHandleTest, _case_seconds
                 from .input_stage import _InputOperationDeadline, _input_operation_scope
                 _require(type(self) is _Owner and not inspection_only and not _retain_launch
                     and not _qualification_inspection and not _report_closed_staged_inspection_loss
                     and _staged_a05 is _c05_transport is None, 'ntfs.g01_v2_owner')
+                seconds = _case_seconds(_g01_rpc)
                 token=_G01CreationHandleTest(launch, _mcp_rpc=_g01_rpc,
-                    _initial_deadline_ns=time.perf_counter_ns()+30_000_000_000)
+                    _initial_deadline_ns=time.perf_counter_ns()+seconds*1_000_000_000)
                 token.claim_mcp_dispatch()
-                with _input_operation_scope(_InputOperationDeadline(_initial_deadline_ns=token.deadline_ns)):
+                # Use the verified absolute cutoff, not a fresh window at dispatch.
+                with _input_operation_scope(_InputOperationDeadline(
+                        _initial_deadline_ns=token.deadline_ns,
+                        _qualification_cold_publication_seconds=seconds if seconds == 900 else None)):
                     response=run_native_parent(launch,_g01_creation_handle_test=token)
             elif _qualification_inspection:
                 _require(_staged_a05 is _c05_transport is None and not _retain_launch,

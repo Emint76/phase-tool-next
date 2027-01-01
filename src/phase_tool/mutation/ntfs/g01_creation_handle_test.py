@@ -154,6 +154,15 @@ class _G01Kernel:
         if errors:raise BaseExceptionGroup('G01 local control handle closure incomplete',errors)
 
 
+def _case_seconds(rpc):
+    # Only the fixed v3 installation uses the cold qualification budget.
+    if rpc is not None:
+        from . import g01_v3
+        if rpc == g01_v3.RPC:
+            return 900
+    return 30
+
+
 class _G01CreationHandleTest:
     __slots__=('_launch','_owner','_deadline','_binding_bytes','_binding','_consumed','_initialized','_transfer',
                '_original_reader_attempted','_original_reader_intent','_mcp_rpc')
@@ -167,7 +176,8 @@ class _G01CreationHandleTest:
         self._initialized=True;self._launch=launch;self._owner=os.getpid(),threading.get_ident()
         self._deadline=_initial_deadline_ns;self._consumed=False;self._transfer=None
         self._original_reader_attempted=False;self._original_reader_intent=None
-        _require(type(self._deadline)is int and 0<self._deadline-time.perf_counter_ns()<=30_000_000_000,
+        window_ns = _case_seconds(_mcp_rpc) * 1_000_000_000
+        _require(type(self._deadline)is int and 0<self._deadline-time.perf_counter_ns()<=window_ns,
             'ntfs.g01_test_deadline_required')
         self.check_launch(launch)
         config=launch._config;path=Path(config['windows_launcher']).parent/'g01-creation-handle-test.json'
@@ -179,7 +189,7 @@ class _G01CreationHandleTest:
         started,deadline=(self._binding[key] for key in ('case_started_ns','case_deadline_ns'))
         _require(type(started)is int and type(deadline)is int
             and 0<started<=time.perf_counter_ns()<deadline<=self._deadline
-            and deadline-started==30_000_000_000,'ntfs.g01_test_owner_clock_mismatch')
+            and deadline-started==window_ns,'ntfs.g01_test_owner_clock_mismatch')
         self._deadline=deadline
         if self._mcp_rpc is not None:
             with self._records():

@@ -22,7 +22,14 @@ HANDLE wait and final server poll. No installation or physical approval here.
   projection of work into those roots. Protect namespace and exclusive writer
   custody for the entire lifetime: path checks are not locks or ACLs.
 - Prestage static components. Bind the actual live harness, fresh nonce and
-  exact 30-second interval once. Finalize both pins, graph and installation
+  exact 900-second qualification interval once (`case_deadline_ns =
+  case_started_ns + 900_000_000_000`, same-host Windows performance clock).
+  The fixed v3 File1 call reuses the cold operation cap, not File2/Bundle bulk
+  transport. Dispatch consumes the remaining time; no request timeout field.
+  V1/v2 keep 30 seconds. Local I/O limits and the five-second cut do not grow.
+  A 30-second v3 binding is not admissible. Use fresh approved pins for the
+  wheel, receiver and matching harness; never reuse an earlier trial.
+  Finalize both pins, graph and installation
   and establish protection before execution, all within that interval. No
   live reconfiguration, deadline renewal or work-path argument. If protection
   or timing cannot be met, stop. The cut still has at most five seconds.

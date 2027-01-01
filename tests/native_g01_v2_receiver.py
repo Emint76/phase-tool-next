@@ -76,9 +76,10 @@ class Receiver:
         parent = int(server._handle)
         incarnation = k.identity(parent)
         deadline = binding['case_deadline_ns']
+        window_ns = g._case_seconds(v.RPC) * 1_000_000_000
         def left():
             now = time.perf_counter_ns()
-            _require(binding['case_started_ns']<=now<deadline<=binding['case_started_ns']+30000000000,
+            _require(binding['case_started_ns']<=now<deadline<=binding['case_started_ns']+window_ns,
                      'ntfs.g01_v2_deadline')
             return (deadline-now)//1000000
         def wait(handle, ms):
@@ -97,7 +98,7 @@ class Receiver:
         left()
         if self.version == '3.0':
             _require(type(deadline) is int and type(binding['case_started_ns']) is int
-                     and deadline - binding['case_started_ns'] == 30_000_000_000,
+                     and deadline - binding['case_started_ns'] == window_ns,
                      'ntfs.g01_v3_clock')
             with self._records(base, binding) as root:
                 _require(not any(root.iterdir()), 'ntfs.g01_v3_reuse')

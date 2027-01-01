@@ -40,7 +40,7 @@ def setup_case(v=v):
                    root_grants_digest=digest(launch.root_grants), evidence_identity_digest=digest(doc['evidence_identity']),
                    preparation_identity_digest=digest(doc['preparation_identity']),
                    request_digest=digest(launch.invocation['request']), rpc_id=v.RPC, tool=v.TOOL,
-                   case_started_ns=start, case_deadline_ns=start+30000000000,
+                   case_started_ns=start, case_deadline_ns=start+(900 if v.RPC == 'g01v3-file1-00' else 30)*10**9,
                    harness=dict(pid=os.getpid()+10, creation_filetime=999, image_path=str(Path(__file__).absolute()),
                                 image_sha256='sha256:'+'1'*64))
     return launch, binding
@@ -59,7 +59,8 @@ def token_for(launch, binding, rpc=v.RPC, drift=False, launcher=None, base=None)
     launch._config_bytes = enc(dict(windows_launcher=str(base/'launcher.py'), artifact_graph=graph,
                                     dependency_file_digests=pins, reader_container_id='c'*64, native_launch_version='2.0'))
     with patch.object(Launch,'check_runtime'), patch.object(g,'_fixed_read',side_effect=[launcher,enc(binding)]):
-        return g._G01CreationHandleTest(launch, _initial_deadline_ns=time.perf_counter_ns()+30000000000,
+        seconds = 900 if rpc == 'g01v3-file1-00' else 30
+        return g._G01CreationHandleTest(launch, _initial_deadline_ns=time.perf_counter_ns()+seconds*10**9,
                                         _mcp_rpc=rpc)
 
 
@@ -100,11 +101,23 @@ def test_sdk_entry_one_shot(version, tmp_path, monkeypatch):
     assert tool.parameters['additionalProperties'] is False
     assert set(tool.parameters['properties']) == {'run_id','candidate_path','input_paths','expected_inputs','maximum_candidate_bytes'}
     args = launch.invocation['request']; del args['operation']
+    def check_budget(actual, *, _g01_creation_handle_test):
+        assert actual is launch
+        cutoff = binding['case_deadline_ns']
+        assert input_stage._active_input_deadline_ns() == _g01_creation_handle_test.deadline_ns == cutoff
+        assert cutoff - binding['case_started_ns'] == (900 if version == 3 else 30)*10**9
+        with patch.object(input_stage.time, 'perf_counter_ns', return_value=cutoff-1) as now:
+            assert input_stage._cap_input_deadline(cutoff+1) == cutoff
+            now.return_value = cutoff
+            with pytest.raises(PhaseError, match='input_stage.deadline'):
+                input_stage._cap_input_deadline(cutoff+1)
+        raise RuntimeError('stop-before-core')
+
     with patch.object(m,'_NativeAcceptedLaunch',return_value=launch) as factory, patch.object(Launch,'check_runtime'), \
          patch.object(g,'_fixed_read',side_effect=[launcher,enc(binding),enc(v.frame(launch.invocation['request']))]), \
          patch.object(g,'_write_raw') as claim, \
          patch.object(input_stage,'os',SimpleNamespace(name='nt',getpid=os.getpid)), \
-         patch.object(m,'run_native_parent',side_effect=RuntimeError('stop-before-core')) as parent:
+         patch.object(m,'run_native_parent',side_effect=check_budget) as parent:
         import asyncio
         from mcp.server.fastmcp.exceptions import ToolError
         def invoke(**kwargs):
@@ -289,6 +302,11 @@ def test_joined_handle_exchange(fault, version, tmp_path, monkeypatch):
             observation=r.ReceiverV3()
         args=(server,parent,digest(binding),launch.installation_digest,launch.invocation['request'])
         if version == 3:
+            if fault == 'ok':
+                stale = dict(binding, case_deadline_ns=binding['case_started_ns'] + 30_000_000_000)
+                with patch.object(r, '_read', return_value=stale), pytest.raises(PhaseError, match='g01_v3_clock'):
+                    r.ReceiverV3().observe(server, parent, digest(stale), *args[3:])
+                assert not list(work.iterdir()) and not server.stdin.getvalue()
             work.rename(tmp_path / 'old')
             work.mkdir()
             with pytest.raises(PhaseError, match='work_binding'):
@@ -323,6 +341,9 @@ def test_joined_handle_exchange(fault, version, tmp_path, monkeypatch):
             fact=result.result()
             exit_fact=parse_json_bytes(files['g01-v2-exit.json'])
             assert exit_fact==fact
+            offer = parse_json_bytes(files['g01-worker-offer.json'])
+            assert offer['original_deadline_ns'] == binding['case_deadline_ns']
+            assert 0 < offer['cut_wait_deadline_ns'] - offer['captured_ns'] <= 5_000_000_000
             if version == 3:
                 assert {x.name: x.read_bytes() for x in work.iterdir()} == files
                 assert set(files) == {'g01-v2-request.json', 'g01-v2-dispatch.json',
